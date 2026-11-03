@@ -26,6 +26,18 @@ class ToTensor:
         return image, target
 
 
+class Normalize:
+    """Normalize each RGB channel of a float32 [C, H, W] image."""
+
+    def __init__(self, mean, std):
+        self.mean = torch.tensor(mean, dtype=torch.float32).view(3, 1, 1)
+        self.std = torch.tensor(std, dtype=torch.float32).view(3, 1, 1)
+
+    def __call__(self, image, target):
+        image = (image - self.mean) / self.std
+        return image, target
+
+
 class RandomHorizontalFlip:
     """Flip the image and COCO [x, y, width, height] boxes together."""
 
@@ -117,4 +129,5 @@ def get_transform(augmentation=False):
             ]
         )
     transforms.append(ToTensor())
+    transforms.append(Normalize(mean=config.IMAGE_MEAN, std=config.IMAGE_STD))
     return Compose(transforms)

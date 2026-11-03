@@ -11,7 +11,8 @@ from .transforms import get_transform
 class COCODataset(Dataset):
     """Load COCO images and bounding boxes with optional augmentation.
 
-    Images are RGB float32 tensors [C, H, W] in [0, 1]. Targets contain
+    Images are normalized RGB float32 tensors [C, H, W], using IMAGE_MEAN
+    and IMAGE_STD from config.py after scaling pixels to [0, 1]. Targets contain
     boxes [N, 4] in COCO format [x, y, width, height] and labels [N]
     containing the original COCO category IDs. When augmentation is None,
     use the train or val default from config.py.

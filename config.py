@@ -19,6 +19,10 @@ VAL_DROP_LAST = False
 TRAIN_AUGMENTATION = True
 VAL_AUGMENTATION = False
 
+# RGB normalization settings. Applied to every image after conversion to [0, 1].
+IMAGE_MEAN = (0.485, 0.456, 0.406)
+IMAGE_STD = (0.229, 0.224, 0.225)
+
 # Augmentation settings. These apply when augmentation is enabled.
 HORIZONTAL_FLIP_PROB = 0.5
 COLOR_JITTER_BRIGHTNESS = 0.2

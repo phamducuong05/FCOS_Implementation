@@ -26,8 +26,9 @@ class COCOMetricsTests(unittest.TestCase):
         dataset = {
             "images": [{"id": image_id, "height": 256, "width": 256}
                        for image_id in (11, 22, 33, 44)],
-            "categories": [{"id": category_id, "name": str(category_id)}
-                           for category_id in (1, 13, 90)],
+            # Deliberately not sorted: precision's class axis follows COCOeval.
+            "categories": [{"id": category_id, "name": name} for category_id, name in
+                           ((90, "toothbrush"), (1, "person"), (13, "stop sign"))],
             "annotations": [
                 {"id": 1, "image_id": 11, "category_id": 1,
                  "bbox": [10, 20, 10, 10], "area": 100, "iscrowd": 0},
@@ -51,10 +52,17 @@ class COCOMetricsTests(unittest.TestCase):
         # A [3] tensor of IDs yields the scalar tensors accepted by update().
         self.metrics.update(self.perfect, torch.tensor([11, 22, 33]))
         results = self.metrics.compute()
-        self.assertEqual(len(results), 12)
-        for name, value in results.items():
+        self.assertEqual(set(results), set(self.metrics.metric_names) | {"per_class"})
+        for name in self.metrics.metric_names:
+            value = results[name]
             self.assertIsInstance(value, float)
             self.assertAlmostEqual(value, 1.0, places=7, msg=name)
+        self.assertEqual(set(results["per_class"]), {1, 13, 90})
+        for category_id, name in ((1, "person"), (13, "stop sign"), (90, "toothbrush")):
+            values = results["per_class"][category_id]
+            self.assertEqual(values["name"], name)
+            self.assertAlmostEqual(values["ap"], 1.)
+            self.assertAlmostEqual(values["ap_50"], 1.)
 
     def test_high_score_false_positive_before_true_positive_gives_half_ap(self):
         detection = make_detection(
@@ -77,7 +85,10 @@ class COCOMetricsTests(unittest.TestCase):
 
     def test_all_empty_predictions_return_zero_for_defined_metrics(self):
         self.metrics.update([make_detection()] * 3, [11, 22, 33])
-        self.assertTrue(all(value == 0. for value in self.metrics.compute().values()))
+        results = self.metrics.compute()
+        self.assertTrue(all(results[name] == 0. for name in self.metrics.metric_names))
+        self.assertTrue(all(values["ap"] == values["ap_50"] == 0.
+                            for values in results["per_class"].values()))
 
     def test_evaluation_subset_and_image_with_no_gt(self):
         # Unseen images 22/33 must not lower this subset's score.
@@ -89,7 +100,32 @@ class COCOMetricsTests(unittest.TestCase):
 
     def test_no_eligible_gt_preserves_undefined_sentinel(self):
         self.metrics.update([make_detection()], [44])
-        self.assertTrue(all(value == -1. for value in self.metrics.compute().values()))
+        results = self.metrics.compute()
+        self.assertTrue(all(results[name] == -1. for name in self.metrics.metric_names))
+        self.assertTrue(all(values["ap"] == values["ap_50"] == -1.
+                            for values in results["per_class"].values()))
+
+    def test_class_ap_differs_from_ap50_and_uses_original_category_ids(self):
+        # First box has IoU .64: it passes .50/.55/.60, but fails .65..95.
+        partial = make_detection([[10, 20, 18, 28]], [.9], [1])
+        self.metrics.update([partial, self.perfect[1], make_detection()], [11, 22, 33])
+        results = self.metrics.compute()
+        classes = results["per_class"]
+        self.assertAlmostEqual(classes[1]["ap"], .3)
+        self.assertAlmostEqual(classes[1]["ap_50"], 1.)
+        self.assertAlmostEqual(classes[13]["ap"], 1.)
+        self.assertEqual(classes[90]["ap"], 0.)
+        self.assertAlmostEqual(results["map"], (.3 + 1 + 0) / 3)
+        self.assertAlmostEqual(results["map_50"], (1 + 1 + 0) / 3)
+
+    def test_class_without_regular_gt_in_subset_is_undefined(self):
+        # Category 13 has only crowd GT in image 11; category 90 is absent.
+        self.metrics.update([self.perfect[0]], [11])
+        classes = self.metrics.compute()["per_class"]
+        self.assertAlmostEqual(classes[1]["ap"], 1.)
+        for category_id in (13, 90):
+            self.assertEqual(classes[category_id]["ap"], -1.)
+            self.assertEqual(classes[category_id]["ap_50"], -1.)
 
     def test_crowd_detection_does_not_reduce_precision(self):
         self.perfect[0] = make_detection(

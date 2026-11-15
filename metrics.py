@@ -10,6 +10,7 @@ from copy import deepcopy
 from io import StringIO
 from numbers import Integral
 
+import numpy as np
 import torch
 from pycocotools.coco import COCO
 from pycocotools.cocoeval import COCOeval
@@ -37,6 +38,11 @@ class COCOMetrics:
     map averages IoU thresholds 0.50:0.05:0.95. The last three recall metrics
     use maxDets=100. Defined values are in [0, 1]; -1 means no eligible GT for
     that metric. Absent classes/size groups are not scored as failed classes.
+    The additional per_class dictionary is keyed by ORIGINAL COCO category ID:
+      {category_id: {"name": str, "ap": float, "ap_50": float}, ...}.
+    It includes every category listed in the annotation JSON; categories with
+    no eligible GT in the evaluated images have AP/AP50=-1. Class names come
+    from the JSON. Per-class AP uses all areas and maxDets=100, like global AP.
 
     Only images supplied to update() are evaluated. Call compute() after the
     ENTIRE validation pass; do not average batch AP values. compute() keeps
@@ -167,4 +173,33 @@ class COCOMetrics:
             evaluator.accumulate() # Build dataset-wide precision/recall arrays.
             evaluator.summarize()  # Populate the standard 12-element stats array.
 
-        return {name: float(value) for name, value in zip(self.metric_names, evaluator.stats)}
+        results = {name: float(value) for name, value in zip(self.metric_names, evaluator.stats)}
+        results["per_class"] = self._compute_per_class(evaluator)
+        return results
+
+    def _compute_per_class(self, evaluator):
+        """Read class AP from the same accumulated COCO evaluation arrays."""
+        # COCO precision axes: [IoU threshold, recall threshold, class, area,
+        # max detections]. Retain ALL IoUs for AP and only IoU=.50 for AP50.
+        params = evaluator.params
+        area_index = params.areaRngLbl.index("all")
+        max_detections_index = params.maxDets.index(100)
+        precision = evaluator.eval["precision"][:, :, :, area_index, max_detections_index]
+        at_iou_50 = np.isclose(params.iouThrs, 0.50)
+
+        per_class = {}
+        # Class axis follows COCOeval's category order, not contiguous model
+        # labels or the insertion order of categories in the annotation JSON.
+        for class_index, category_id in enumerate(params.catIds):
+            category_id = int(category_id)
+            class_precision = precision[:, :, class_index]
+            class_precision_50 = class_precision[at_iou_50]
+            # -1 denotes undefined precision, never a zero-valued observation.
+            valid = class_precision[class_precision >= 0]
+            valid_50 = class_precision_50[class_precision_50 >= 0]
+            per_class[category_id] = {
+                "name": self._ground_truth.cats[category_id].get("name", str(category_id)),
+                "ap": float(valid.mean()) if valid.size else -1.0,
+                "ap_50": float(valid_50.mean()) if valid_50.size else -1.0,
+            }
+        return per_class

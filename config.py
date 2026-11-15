@@ -38,6 +38,10 @@ LEARNING_RATE = 0.001
 MOMENTUM = 0.9  # Used only by SGD.
 WEIGHT_DECAY = 0.0001
 
+# Print the first batch of each epoch, every N global steps, and an epoch mean.
+# Set to 1 for every batch or 0 to disable all training logs.
+TRAIN_LOG_INTERVAL = 20
+
 # Optional epoch-based scheduler. Set LR_SCHEDULER = "step" to enable StepLR.
 LR_SCHEDULER = None
 LR_STEP_SIZE = 10

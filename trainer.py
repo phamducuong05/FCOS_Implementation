@@ -48,8 +48,9 @@ class Trainer:
     before building the optimizer so it references parameters on that device.
 
     Loss/assignment objects may be supplied; defaults use config.py.
-    This skeleton uses full precision and provides no metrics, logging,
-    validation, checkpointing or distributed training.
+    TRAIN_LOG_INTERVAL controls batch loss/LR reports and epoch mean reports.
+    This skeleton uses full precision and provides no metrics, validation,
+    checkpointing or distributed training.
     """
 
     def __init__(self, model, train_loader, device=None, criterion=None, assigner=None):
@@ -78,7 +79,13 @@ class Trainer:
         Returned values are Python floats, so they do not retain computation
         graphs. These are monitoring summaries, not COCO evaluation metrics.
         Scheduler stepping belongs to train(), after this method completes.
+        Logs show the loss of the current batch, plus mean batch losses at the
+        end of the epoch. Reported LR is from the optimizer before the scheduler
+        advances to the next epoch. TRAIN_LOG_INTERVAL=0 disables both reports.
         """
+        log_interval = config.TRAIN_LOG_INTERVAL
+        if isinstance(log_interval, bool) or not isinstance(log_interval, int) or log_interval < 0:
+            raise ValueError("TRAIN_LOG_INTERVAL must be a nonnegative integer")
         self.model.train()
         self.criterion.train()
         totals = {"classification": 0.0, "regression": 0.0, "centerness": 0.0, "total": 0.0}
@@ -105,15 +112,41 @@ class Trainer:
             self.optimizer.step()
             self.global_step += 1
 
-            for name, value in losses.items():
-                totals[name] += value.detach().item()
-            totals["total"] += total_loss.detach().item()
+            # Detach once; reuse these Python floats for summaries and logs.
+            batch_losses = {name: value.detach().item() for name, value in losses.items()}
+            batch_losses["total"] = total_loss.detach().item()
+            for name, value in batch_losses.items():
+                totals[name] += value
             num_batches += 1
+
+            if log_interval > 0 and (num_batches == 1 or self.global_step % log_interval == 0):
+                self._print_training_log(batch_losses, num_batches)
 
         if num_batches == 0:
             raise ValueError("train_loader produced no batches")
         self.epoch += 1
-        return {name: value / num_batches for name, value in totals.items()}
+        summary = {name: value / num_batches for name, value in totals.items()}
+        if log_interval > 0:
+            self._print_training_log(summary, num_batches, epoch_summary=True)
+        return summary
+
+    def _print_training_log(self, losses, num_batches, epoch_summary=False):
+        """Print detached losses and live optimizer LR without changing training."""
+        epoch = self.epoch if epoch_summary else self.epoch + 1
+        loss_scope = "epoch mean" if epoch_summary else "batch"
+        progress = f"batches={num_batches}" if epoch_summary else f"batch={num_batches}"
+        # Keep all groups visible if separate backbone/head LRs are added later.
+        learning_rates = [f"{group['lr']:.6g}" for group in self.optimizer.param_groups]
+        lr_text = learning_rates[0] if len(learning_rates) == 1 else f"[{', '.join(learning_rates)}]"
+        loss_text = " | ".join(
+            f"{name}={losses[name]:.4f}"
+            for name in ("classification", "regression", "centerness", "total")
+        )
+        print(
+            f"Train | epoch={epoch} | iter={self.global_step} | {progress} | lr={lr_text}"
+            f" | loss({loss_scope}): {loss_text}",
+            flush=True,
+        )
 
     def train(self, num_epochs=None):
         """Run additional epochs and return one detached loss summary per epoch."""

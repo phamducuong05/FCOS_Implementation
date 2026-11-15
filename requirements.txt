@@ -1,0 +1,24 @@
+# Python 3.11-3.14. Install with: python -m pip install -r requirements.txt
+# For CPU-only or a specific CUDA build, install the matching torch/torchvision
+# wheels from https://pytorch.org/get-started/previous-versions/ first.
+# Keep the versions below; do not replace a working Kaggle CUDA build with CPU wheels.
+
+# Model, training, inference and reference operators used by the tests.
+torch==2.9.1
+torchvision==0.24.1
+
+# Image loading, transforms and numerical arrays.
+numpy==2.3.5
+Pillow==12.0.0
+
+# Official COCO evaluation.
+pycocotools==2.0.11
+
+# Tables, plots and image previews in the Kaggle notebook.
+pandas>=2.2,<4
+matplotlib>=3.9,<4
+ipython>=8,<10
+
+# Run notebooks locally; Kaggle already supplies its notebook interface.
+ipykernel>=6.29,<8
+jupyterlab>=4,<5

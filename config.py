@@ -1,4 +1,4 @@
-"""Shared settings for COCO data loading and image augmentation."""
+"""Shared settings for COCO data, image transforms and the training skeleton."""
 
 from pathlib import Path
 
@@ -30,3 +30,27 @@ COLOR_JITTER_CONTRAST = 0.2
 COLOR_JITTER_SATURATION = 0.2
 RESIZE_SIZES = (640, 672, 704, 736, 768, 800)
 RESIZE_MAX_SIZE = 1333
+
+# Training settings. These are initial values to exercise the training loop.
+NUM_EPOCHS = 1
+OPTIMIZER = "sgd"  # "sgd" or "adamw".
+LEARNING_RATE = 0.001
+MOMENTUM = 0.9  # Used only by SGD.
+WEIGHT_DECAY = 0.0001
+
+# Optional epoch-based scheduler. Set LR_SCHEDULER = "step" to enable StepLR.
+LR_SCHEDULER = None
+LR_STEP_SIZE = 10
+LR_GAMMA = 0.1
+
+# Loss and assignment defaults used when the trainer builds these objects.
+FOCAL_ALPHA = 0.25
+FOCAL_GAMMA = 2.0
+CENTER_SAMPLING_RADIUS = 0.0
+
+# Detection post-processing. Score threshold applies to sqrt(class * centerness).
+POST_SCORE_THRESHOLD = 0.05
+POST_NMS_THRESHOLD = 0.6
+POST_PRE_NMS_TOPK = 1000  # Per image and FPN level, across class candidates.
+POST_MAX_DETECTIONS = 100  # Per image, after merging all levels and class NMS.
+POST_MIN_BOX_SIZE = 0.0

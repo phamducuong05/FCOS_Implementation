@@ -1,8 +1,13 @@
-"""Minimal FCOS training loop with optimizer and optional epoch scheduler."""
+"""Iteration-based FCOS training, validation and checkpoint orchestration."""
+
+import math
+from pathlib import Path
 
 import torch
 
 import config
+from checkpoint import load_checkpoint, save_checkpoint, save_weights
+from evaluate import evaluate
 from loss import FCOSLoss
 from target_assignments import TargetAssigner
 from utils import batch_images
@@ -25,12 +30,12 @@ def build_optimizer(model):
 
 
 def build_scheduler(optimizer):
-    """Return an epoch-based StepLR, or None to keep the learning rate fixed."""
+    """Return an iteration-based StepLR, or None for a fixed learning rate."""
     if config.LR_SCHEDULER is None:
         return None
     if config.LR_SCHEDULER.lower() == "step":
         if not isinstance(config.LR_STEP_SIZE, int) or config.LR_STEP_SIZE <= 0:
-            raise ValueError("LR_STEP_SIZE must be a positive number of epochs")
+            raise ValueError("LR_STEP_SIZE must be a positive number of iterations")
         if not 0 < config.LR_GAMMA <= 1:
             raise ValueError("LR_GAMMA must be in (0, 1]")
         return torch.optim.lr_scheduler.StepLR(
@@ -40,17 +45,18 @@ def build_scheduler(optimizer):
 
 
 class Trainer:
-    """Coordinate an existing FCOS model and training DataLoader.
+    """Train until an absolute global-step target, cycling a finite DataLoader.
 
-    The loader yields (list_of_normalized_images, list_of_COCO_targets).
-    The model returns (predictions, FPN_features), as implemented by FCOS.
-    device=None selects CUDA when available, otherwise CPU. Move the model
-    before building the optimizer so it references parameters on that device.
+    The loader yields normalized image lists and COCO targets; FCOS returns
+    (predictions, FPN_features). Padding, assignment and loss stay outside FCOS.
+    Optimizer and optional StepLR are created once, AFTER moving the model.
+    Scheduler steps after EVERY optimizer update, not after a data pass.
 
-    Loss/assignment objects may be supplied; defaults use config.py.
-    TRAIN_LOG_INTERVAL controls batch loss/LR reports and epoch mean reports.
-    This skeleton uses full precision and provides no metrics, validation,
-    checkpointing or distributed training.
+    train() optionally evaluates and selects best weights by results['map'].
+    CHECKPOINT_INTERVAL and VALIDATION_INTERVAL are independent. Checkpoints
+    contain optimizer/scheduler state and step counters, but no RNG/loader cursor;
+    resume begins a fresh data pass and does not reproduce the old shuffle.
+    This trainer uses full precision, with no AMP or distributed training.
     """
 
     def __init__(self, model, train_loader, device=None, criterion=None, assigner=None):
@@ -66,99 +72,156 @@ class Trainer:
         self.assigner = assigner if assigner is not None else TargetAssigner(
             center_sampling_radius=config.CENTER_SAMPLING_RADIUS,
         )
-
-        # Create these ONCE, preserving optimizer momentum/state across epochs.
         self.optimizer = build_optimizer(self.model)
         self.scheduler = build_scheduler(self.optimizer)
-        self.epoch = 0
         self.global_step = 0
+        self.best_map = None
+        self.validation_pending = False
+        self.validation_history = []
+        self._train_iterator = None
+        self._last_learning_rates = []
 
-    def train_one_epoch(self):
-        """Update weights over one full loader pass and return mean batch losses.
+    def _next_batch(self):
+        """Restart the loader without caching images when a data pass ends."""
+        if self._train_iterator is None:
+            self._train_iterator = iter(self.train_loader)
+        try:
+            return next(self._train_iterator)
+        except StopIteration:
+            self._train_iterator = iter(self.train_loader)
+            try:
+                return next(self._train_iterator)
+            except StopIteration:
+                raise ValueError("train_loader produced no batches; it must be nonempty and re-iterable") from None
 
-        Returned values are Python floats, so they do not retain computation
-        graphs. These are monitoring summaries, not COCO evaluation metrics.
-        Scheduler stepping belongs to train(), after this method completes.
-        Logs show the loss of the current batch, plus mean batch losses at the
-        end of the epoch. Reported LR is from the optimizer before the scheduler
-        advances to the next epoch. TRAIN_LOG_INTERVAL=0 disables both reports.
-        """
-        log_interval = config.TRAIN_LOG_INTERVAL
-        if isinstance(log_interval, bool) or not isinstance(log_interval, int) or log_interval < 0:
-            raise ValueError("TRAIN_LOG_INTERVAL must be a nonnegative integer")
+    def train_one_step(self):
+        """Run ONE optimizer/scheduler update and return detached branch losses."""
         self.model.train()
         self.criterion.train()
-        totals = {"classification": 0.0, "regression": 0.0, "centerness": 0.0, "total": 0.0}
-        num_batches = 0
+        images, targets = self._next_batch()
+        images, image_sizes = batch_images(images)
+        images = images.to(self.device)
+        self.optimizer.zero_grad(set_to_none=True)
+        predictions, features = self.model(images)
+        assigned = self.assigner(features, targets, image_sizes)
+        losses = self.criterion(predictions, assigned)
+        total_loss = sum(losses.values())
+        total_loss.backward()
 
-        for images, targets in self.train_loader:
-            # Preserve real image sizes, then pad/stack into the backbone input.
-            images, image_sizes = batch_images(images)
-            images = images.to(self.device)
+        # Log the LR USED by this update, before StepLR changes the next LR.
+        self._last_learning_rates = [group["lr"] for group in self.optimizer.param_groups]
+        self.optimizer.step()
+        self.global_step += 1
+        if self.scheduler is not None:
+            self.scheduler.step()
+        values = {name: value.detach().item() for name, value in losses.items()}
+        values["total"] = total_loss.detach().item()
+        return values
 
-            # Reset gradients for THIS update; otherwise batches accumulate them.
-            self.optimizer.zero_grad(set_to_none=True)
-            predictions, features = self.model(images)
+    def _print_training_log(self, losses, learning_rates, updates=None):
+        """Print batch losses or a mean over updates in this train() call."""
+        rates = [f"{rate:.6g}" for rate in learning_rates]
+        lr_text = rates[0] if len(rates) == 1 else f"[{', '.join(rates)}]"
+        scope = "batch" if updates is None else "run mean"
+        progress = "" if updates is None else f" | updates_this_run={updates}"
+        lr_label = "lr" if updates is None else "lr(next)"
+        loss_text = " | ".join(f"{name}={losses[name]:.4f}"
+                               for name in ("classification", "regression", "centerness", "total"))
+        print(f"Train | iter={self.global_step}{progress} | {lr_label}={lr_text}"
+              f" | loss({scope}): {loss_text}", flush=True)
 
-            # Assignment moves GT tensors onto the feature device internally.
-            # Its no_grad decorator prevents constructing a target gradient graph.
-            assigned = self.assigner(features, targets, image_sizes)
-            losses = self.criterion(predictions, assigned)
-            total_loss = sum(losses.values())
+    def _save_checkpoint(self, directory):
+        if directory is not None:
+            save_checkpoint(self.model, self.optimizer, directory / "last_checkpoint.pth",
+                            scheduler=self.scheduler, global_step=self.global_step,
+                            best_map=self.best_map, validation_pending=self.validation_pending)
 
-            # Positive/padding masks are applied INSIDE the loss functions.
-            # Even a batch without positives can learn background classification.
-            total_loss.backward()
-            self.optimizer.step()
-            self.global_step += 1
+    def _validate(self, val_loader, metrics, postprocessor, directory):
+        """Validate the current model, update best weights and clear pending work."""
+        results = evaluate(self.model, val_loader, metrics, device=self.device,
+                           postprocessor=postprocessor, global_step=self.global_step)
+        score = float(results["map"])
+        # COCO returns -1 when no eligible GT exists. It must not become 'best'.
+        if math.isfinite(score) and 0 <= score <= 1 and (self.best_map is None or score > self.best_map):
+            if directory is not None:
+                save_weights(self.model, directory / "best_weights.pth")
+            self.best_map = score
+        self.validation_history.append({"global_step": self.global_step, "metrics": results})
+        self.validation_pending = False
 
-            # Detach once; reuse these Python floats for summaries and logs.
-            batch_losses = {name: value.detach().item() for name, value in losses.items()}
-            batch_losses["total"] = total_loss.detach().item()
-            for name, value in batch_losses.items():
+    def resume(self, path):
+        """Restore model/optimizer/scheduler/progress, then start a fresh data pass.
+
+        The next train(max_iterations=N) stops at total step N, not N additional
+        updates. Keep the previous best_weights.pth separately when moving runs:
+        a resume checkpoint contains the latest model and the historical best score.
+        """
+        progress = load_checkpoint(self.model, self.optimizer, path, scheduler=self.scheduler)
+        self.global_step = progress["global_step"]
+        self.best_map = progress["best_map"]
+        self.validation_pending = progress["validation_pending"]
+        self._train_iterator = None
+        self.validation_history = []
+        return progress
+
+    def train(self, max_iterations=None, *, val_loader=None, metrics=None, postprocessor=None):
+        """Train to an ABSOLUTE step target, returning mean losses for this call.
+
+        Default target/intervals come from config.py. Supply BOTH val_loader and
+        COCOMetrics to enable validation; it runs periodically and at the target.
+        Best is selected by COCO mAP@[.50:.95], strictly improving (ties keep best).
+        Full validation frequency is separate from periodic checkpoint frequency.
+
+        Save last_checkpoint before long validation and again afterwards. A
+        checkpoint marked validation_pending retries validation on resume before
+        another update. final_weights is written only after successful completion.
+        CHECKPOINT_DIR=None disables file writes. The returned dict keeps the
+        four loss keys; an already-reached target returns {} without extra updates.
+        Detailed validation results are retained in self.validation_history.
+        """
+        if max_iterations is None:
+            max_iterations = config.MAX_ITERATIONS
+        if (isinstance(max_iterations, bool) or not isinstance(max_iterations, int)
+                or max_iterations <= 0 or max_iterations < self.global_step):
+            raise ValueError("max_iterations must be a positive integer >= global_step")
+        if (val_loader is None) != (metrics is None):
+            raise ValueError("supply both val_loader and metrics, or neither")
+        if self.validation_pending and val_loader is None:
+            raise ValueError("checkpoint has pending validation; supply val_loader and metrics")
+        for name in ("TRAIN_LOG_INTERVAL", "CHECKPOINT_INTERVAL", "VALIDATION_INTERVAL"):
+            value = getattr(config, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
+        directory = Path(config.CHECKPOINT_DIR) if config.CHECKPOINT_DIR is not None else None
+        if self.validation_pending:
+            self._validate(val_loader, metrics, postprocessor, directory)
+            self._save_checkpoint(directory)
+
+        totals = dict.fromkeys(("classification", "regression", "centerness", "total"), 0.)
+        updates = 0
+        while self.global_step < max_iterations:
+            losses = self.train_one_step()
+            updates += 1
+            for name, value in losses.items():
                 totals[name] += value
-            num_batches += 1
+            if config.TRAIN_LOG_INTERVAL > 0 and (updates == 1 or self.global_step % config.TRAIN_LOG_INTERVAL == 0):
+                self._print_training_log(losses, self._last_learning_rates)
 
-            if log_interval > 0 and (num_batches == 1 or self.global_step % log_interval == 0):
-                self._print_training_log(batch_losses, num_batches)
+            final_step = self.global_step == max_iterations
+            validate_now = val_loader is not None and (
+                final_step or (config.VALIDATION_INTERVAL > 0 and self.global_step % config.VALIDATION_INTERVAL == 0)
+            )
+            save_now = final_step or (config.CHECKPOINT_INTERVAL > 0 and self.global_step % config.CHECKPOINT_INTERVAL == 0)
+            self.validation_pending = validate_now
+            if save_now or validate_now:
+                self._save_checkpoint(directory)
+            if validate_now:
+                self._validate(val_loader, metrics, postprocessor, directory)
+                self._save_checkpoint(directory)
 
-        if num_batches == 0:
-            raise ValueError("train_loader produced no batches")
-        self.epoch += 1
-        summary = {name: value / num_batches for name, value in totals.items()}
-        if log_interval > 0:
-            self._print_training_log(summary, num_batches, epoch_summary=True)
+        if directory is not None:
+            save_weights(self.model, directory / "final_weights.pth")
+        summary = {name: value / updates for name, value in totals.items()} if updates else {}
+        if updates and config.TRAIN_LOG_INTERVAL > 0:
+            self._print_training_log(summary, [group["lr"] for group in self.optimizer.param_groups], updates=updates)
         return summary
-
-    def _print_training_log(self, losses, num_batches, epoch_summary=False):
-        """Print detached losses and live optimizer LR without changing training."""
-        epoch = self.epoch if epoch_summary else self.epoch + 1
-        loss_scope = "epoch mean" if epoch_summary else "batch"
-        progress = f"batches={num_batches}" if epoch_summary else f"batch={num_batches}"
-        # Keep all groups visible if separate backbone/head LRs are added later.
-        learning_rates = [f"{group['lr']:.6g}" for group in self.optimizer.param_groups]
-        lr_text = learning_rates[0] if len(learning_rates) == 1 else f"[{', '.join(learning_rates)}]"
-        loss_text = " | ".join(
-            f"{name}={losses[name]:.4f}"
-            for name in ("classification", "regression", "centerness", "total")
-        )
-        print(
-            f"Train | epoch={epoch} | iter={self.global_step} | {progress} | lr={lr_text}"
-            f" | loss({loss_scope}): {loss_text}",
-            flush=True,
-        )
-
-    def train(self, num_epochs=None):
-        """Run additional epochs and return one detached loss summary per epoch."""
-        if num_epochs is None:
-            num_epochs = config.NUM_EPOCHS
-        if not isinstance(num_epochs, int) or num_epochs <= 0:
-            raise ValueError("num_epochs must be a positive integer")
-
-        history = []
-        for _ in range(num_epochs):
-            history.append(self.train_one_epoch())
-            # This skeleton supports epoch schedulers only, after optimizer updates.
-            if self.scheduler is not None:
-                self.scheduler.step()
-        return history

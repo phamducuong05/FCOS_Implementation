@@ -31,21 +31,31 @@ COLOR_JITTER_SATURATION = 0.2
 RESIZE_SIZES = (640, 672, 704, 736, 768, 800)
 RESIZE_MAX_SIZE = 1333
 
-# Training settings. These are initial values to exercise the training loop.
-NUM_EPOCHS = 1
+# Initial experiment budget, not a full COCO convergence recipe.
+# An iteration is one optimizer update; this target is absolute when resuming.
+MAX_ITERATIONS = 10000
 OPTIMIZER = "sgd"  # "sgd" or "adamw".
 LEARNING_RATE = 0.001
 MOMENTUM = 0.9  # Used only by SGD.
 WEIGHT_DECAY = 0.0001
 
-# Print the first batch of each epoch, every N global steps, and an epoch mean.
-# Set to 1 for every batch or 0 to disable all training logs.
-TRAIN_LOG_INTERVAL = 20
+# Print the first update of a run, every N global steps and a run mean.
+# Set to 1 for every update or 0 to disable training logs.
+TRAIN_LOG_INTERVAL = 50
 
-# Optional epoch-based scheduler. Set LR_SCHEDULER = "step" to enable StepLR.
+# Optional iteration-based scheduler. Step AFTER every optimizer update.
 LR_SCHEDULER = None
-LR_STEP_SIZE = 10
+LR_STEP_SIZE = 5000
 LR_GAMMA = 0.1
+
+# Full validation is independent of checkpoint frequency. It also runs at the
+# final iteration when a validation loader/metrics are supplied. 0: final only.
+VALIDATION_INTERVAL = 5000
+# 0 disables periodic saves; validation/final boundaries still save checkpoints.
+CHECKPOINT_INTERVAL = 1000
+# Relative to the run directory (normally /kaggle/working on Kaggle).
+# Set to None to disable file writes, e.g. for small loop tests.
+CHECKPOINT_DIR = Path("checkpoints")
 
 # Loss and assignment defaults used when the trainer builds these objects.
 FOCAL_ALPHA = 0.25

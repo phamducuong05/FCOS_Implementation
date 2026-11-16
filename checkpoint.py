@@ -1,8 +1,8 @@
-"""Save model weights and epoch-boundary checkpoints for resuming training.
+"""Save model weights and iteration-based checkpoints for resuming training.
 
 Weight files contain only model.state_dict(), suitable for best/final inference
-weights. Resume checkpoints also keep optimizer/scheduler state, completed-epoch
-progress and best validation mAP.
+weights. Resume checkpoints also keep optimizer/scheduler state, global step,
+best validation mAP and whether validation still needs to finish.
 """
 
 import math
@@ -60,37 +60,41 @@ def load_weights(model, path):
     return model
 
 
-def _validate_progress(epoch, global_step, best_map):
-    """Validate completed-epoch progress and normalize values for serialization."""
-    for name, value in (("epoch", epoch), ("global_step", global_step)):
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(f"{name} must be a nonnegative integer")
+def _validate_progress(global_step, best_map, validation_pending=False):
+    """Validate iteration progress and normalize values for serialization."""
+    if isinstance(global_step, bool) or not isinstance(global_step, int) or global_step < 0:
+        raise ValueError("global_step must be a nonnegative integer")
+    if not isinstance(validation_pending, bool):
+        raise ValueError("validation_pending must be a boolean")
     if best_map is not None:
         if (isinstance(best_map, bool) or not isinstance(best_map, Real)
                 or not math.isfinite(best_map) or not 0 <= best_map <= 1):
             raise ValueError("best_map must be None or a finite value in [0, 1]")
         best_map = float(best_map)
-    return {"epoch": epoch, "global_step": global_step, "best_map": best_map}
+    return {"global_step": global_step, "best_map": best_map,
+            "validation_pending": validation_pending}
 
 
-def save_checkpoint(model, optimizer, path, *, scheduler=None, epoch,
-                    global_step, best_map=None):
-    """Save a complete resume checkpoint AFTER an epoch has fully finished.
+def save_checkpoint(model, optimizer, path, *, scheduler=None,
+                    global_step, best_map=None, validation_pending=False):
+    """Save a resume checkpoint AFTER an optimizer/scheduler update.
 
-    epoch is the NUMBER OF COMPLETED EPOCHS; global_step counts optimizer
-    updates. Save after validation AND scheduler.step(), so the stored LR is
-    ready for the next epoch. best_map is the best valid COCO mAP@[.50:.95],
+    global_step counts COMPLETED optimizer updates. Save after scheduler.step(),
+    so the stored LR is ready for the next iteration. best_map is the best valid COCO mAP@[.50:.95],
     or None if no eligible validation result has been observed yet.
 
     Recreate the same model, optimizer groups, data and training settings
-    before resuming at the next epoch. Random states are not saved.
+    before resuming at the next iteration. Random states and the DataLoader
+    cursor are not saved; resume starts a fresh shuffled data pass. Set
+    validation_pending=True before validation so a failure during evaluation
+    can be retried from the saved model before any further training update.
     Return the saved Path. A failed write preserves the previous checkpoint.
     """
-    progress = _validate_progress(epoch, global_step, best_map)
+    progress = _validate_progress(global_step, best_map, validation_pending)
     if scheduler is not None and scheduler.optimizer is not optimizer:
         raise ValueError("scheduler must belong to the supplied optimizer")
     payload = {
-        "format_version": 1,
+        "format_version": 2,
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
         "optimizer_type": type(optimizer).__name__,
@@ -102,7 +106,7 @@ def save_checkpoint(model, optimizer, path, *, scheduler=None, epoch,
 
 
 def load_checkpoint(model, optimizer, path, *, scheduler=None):
-    """Restore a resume checkpoint and return epoch/global_step/best_map.
+    """Restore a resume checkpoint and return iteration progress.
 
     Move model to its training device BEFORE creating optimizer and scheduler.
     Initialize scheduler BEFORE calling this function, then pass it here.
@@ -110,7 +114,7 @@ def load_checkpoint(model, optimizer, path, *, scheduler=None):
     their existing parameter devices.
 
     This does not change train/eval flags or start training. The caller must
-    copy the returned progress into its trainer and resume at the NEXT epoch.
+    copy the returned progress into its trainer and resume at the NEXT iteration.
     It is not a loader for plain best/final weight files; use load_weights().
     Same optimizer/scheduler types and parameter-group ordering are required.
     """
@@ -121,7 +125,7 @@ def load_checkpoint(model, optimizer, path, *, scheduler=None):
     }
     if not isinstance(checkpoint, dict) or not required.issubset(checkpoint):
         raise ValueError("file is not a complete resume checkpoint; use load_weights() for weight files")
-    if checkpoint["format_version"] != 1:
+    if checkpoint["format_version"] not in (1, 2):
         raise ValueError("unsupported checkpoint format_version")
     if checkpoint["optimizer_type"] != type(optimizer).__name__:
         raise ValueError("optimizer type does not match the saved checkpoint")
@@ -130,7 +134,11 @@ def load_checkpoint(model, optimizer, path, *, scheduler=None):
         raise ValueError("scheduler type/presence does not match the saved checkpoint")
     if scheduler is not None and scheduler.optimizer is not optimizer:
         raise ValueError("scheduler must belong to the supplied optimizer")
-    progress = _validate_progress(**checkpoint["progress"])
+    # Older epoch-based checkpoints still have a usable global step; their
+    # epoch counter is ignored by the iteration-based trainer.
+    saved_progress = checkpoint["progress"]
+    progress = _validate_progress(saved_progress["global_step"], saved_progress["best_map"],
+                                  saved_progress.get("validation_pending", False))
 
     model.load_state_dict(checkpoint["model_state_dict"], strict=True)
     if scheduler is not None:

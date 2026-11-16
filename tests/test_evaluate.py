@@ -4,12 +4,14 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 import torch
 from PIL import Image
 from torch import nn
 from torch.utils.data import DataLoader, Subset
 
+import config
 from data.dataloader import collate_fn
 from data.dataset import COCODataset
 from data.read_data import read_data
@@ -18,6 +20,7 @@ from evaluate import evaluate
 from metrics import COCOMetrics
 from models.fcos import FCOS
 from post_process import FCOSPostProcessor
+from trainer import Trainer
 
 
 class KnownPredictionModel(nn.Module):
@@ -44,7 +47,8 @@ class KnownPredictionModel(nn.Module):
             if image_features[index, 0, 0, 0] > 0:
                 classification["p3"][index, 0, 0, 0] = 20.
                 centerness["p3"][index, 0, 0, 0] = 20.
-        return (classification, regression, centerness), {}
+        # Assignment only needs each level's spatial shape and device here.
+        return (classification, regression, centerness), classification
 
 
 class EvaluateTests(unittest.TestCase):
@@ -217,6 +221,22 @@ class EvaluateTests(unittest.TestCase):
                           postprocessor=self.postprocessor, verbose=False)
         self.assertEqual(first, second)
         self.assertEqual(self.output.getvalue(), "")
+
+    def test_iteration_trainer_runs_real_validation_and_saves_outputs(self):
+        directory = self.root / "checkpoints"
+        with patch.multiple(config, CHECKPOINT_DIR=directory, MAX_ITERATIONS=2,
+                            CHECKPOINT_INTERVAL=1, VALIDATION_INTERVAL=1,
+                            TRAIN_LOG_INTERVAL=0, LR_SCHEDULER=None):
+            trainer = Trainer(KnownPredictionModel(), self.loader, device="cpu")
+            summary = trainer.train(val_loader=self.loader, metrics=self.metrics,
+                                    postprocessor=self.postprocessor)
+        self.assertEqual(trainer.global_step, 2)
+        self.assertEqual(len(trainer.validation_history), 2)
+        self.assertAlmostEqual(trainer.best_map, 1.)
+        self.assertGreaterEqual(summary["total"], 0.)
+        self.assertTrue(trainer.model.training)
+        self.assertTrue(all((directory / name).is_file() for name in
+                            ("last_checkpoint.pth", "best_weights.pth", "final_weights.pth")))
 
 
 if __name__ == "__main__":

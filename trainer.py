@@ -1,7 +1,9 @@
 """Iteration-based FCOS training, validation and checkpoint orchestration."""
 
+import json
 import math
 from pathlib import Path
+from time import perf_counter
 
 import torch
 
@@ -86,6 +88,8 @@ class Trainer:
         self.validation_history = []
         self._train_iterator = None
         self._last_learning_rates = []
+        self._iteration_seconds = []
+        self._timing_devices = []
 
     def _next_batch(self):
         """Restart the loader without caching images when a data pass ends."""
@@ -147,6 +151,44 @@ class Trainer:
                             best_map=self.best_map, validation_pending=self.validation_pending,
                             sampler=self.batch_sampler)
 
+    def _report_training_timing(self):
+        """Write JSON and print the first 50 updates' table before evaluation."""
+        seconds = self._iteration_seconds
+        report = {
+            "global_step_start": 1,
+            "global_step_end": 50,
+            "iterations": len(seconds),
+            "total_seconds": sum(seconds),
+            "mean_seconds_per_iteration": sum(seconds) / len(seconds),
+            "min_seconds_per_iteration": min(seconds),
+            "max_seconds_per_iteration": max(seconds),
+            "devices": list(self._timing_devices),
+            "batch_size": (self.batch_sampler.batch_size if self.batch_sampler is not None
+                           else getattr(self.train_loader, "batch_size", None)),
+            "num_workers": getattr(self.train_loader, "num_workers", None),
+            "includes_data_loading_and_startup": True,
+            "excluded_work": ["validation", "checkpointing", "logging"],
+        }
+        path = Path(config.TRAIN_TIMING_FILE)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(report, indent=2)
+        path.write_text(serialized + "\n", encoding="utf-8")
+        rows = (
+            ("Global iterations", "1-50"),
+            ("Measured iterations", str(len(seconds))),
+            ("Device(s)", ", ".join(self._timing_devices)),
+            ("Total training time", f"{report['total_seconds']:.4f} s"),
+            ("Average / iteration", f"{report['mean_seconds_per_iteration']:.4f} s"),
+            ("Minimum / iteration", f"{report['min_seconds_per_iteration']:.4f} s"),
+            ("Maximum / iteration", f"{report['max_seconds_per_iteration']:.4f} s"),
+        )
+        print("Training timing @ iter 50", flush=True)
+        print("------------------------+------------------------", flush=True)
+        for name, value in rows:
+            print(f"{name:<23} | {value}", flush=True)
+        print(f"Timing JSON saved to: {path}", flush=True)
+        print(serialized, flush=True)
+
     def _validate(self, val_loader, metrics, postprocessor, directory):
         """Validate the current model, update best weights and clear pending work."""
         results = evaluate(self.model, val_loader, metrics, device=self.device,
@@ -175,6 +217,9 @@ class Trainer:
         self.global_step = progress["global_step"]
         self.best_map = progress["best_map"]
         self.validation_pending = progress["validation_pending"]
+        # Timing is an in-memory diagnostic, not checkpoint training state.
+        self._iteration_seconds = []
+        self._timing_devices = []
         # Discard any old/prefetched batches; the new iterator uses restored order.
         self._train_iterator = None
         self.validation_history = []
@@ -191,9 +236,14 @@ class Trainer:
         Save last_checkpoint before long validation and again afterwards. A
         checkpoint marked validation_pending retries validation on resume before
         another update. final_weights is written only after successful completion.
-        CHECKPOINT_DIR=None disables file writes. The returned dict keeps the
+        CHECKPOINT_DIR=None disables checkpoint/weight writes. The returned dict keeps the
         four loss keys; an already-reached target returns {} without extra updates.
         Detailed validation results are retained in self.validation_history.
+        Global updates 1..50 are timed once, including loader startup and data
+        loading, excluding logs/validation/checkpoint writes. CUDA is synchronized
+        around each measured update. At step 50 print a table and JSON, and write
+        TRAIN_TIMING_FILE (None disables timing). Durations stay in RAM only;
+        resuming after step 0 cannot produce the full global-1..50 timing report.
         """
         if max_iterations is None:
             max_iterations = config.MAX_ITERATIONS
@@ -216,7 +266,25 @@ class Trainer:
         totals = dict.fromkeys(("classification", "regression", "centerness", "total"), 0.)
         updates = 0
         while self.global_step < max_iterations:
+            measure = (config.TRAIN_TIMING_FILE is not None and self.global_step < 50
+                       and len(self._iteration_seconds) == self.global_step)
+            if measure:
+                if self.device.type == "cuda":
+                    torch.cuda.synchronize(self.device)
+                started = perf_counter()
             losses = self.train_one_step()
+            if measure:
+                # CUDA operations are asynchronous; wait before reading elapsed
+                # wall time. This synchronization is limited to global steps 1..50.
+                if self.device.type == "cuda":
+                    torch.cuda.synchronize(self.device)
+                self._iteration_seconds.append(perf_counter() - started)
+                device_name = (f"{self.device} ({torch.cuda.get_device_name(self.device)})"
+                               if self.device.type == "cuda" else self.device.type.upper())
+                if device_name not in self._timing_devices:
+                    self._timing_devices.append(device_name)
+                if self.global_step == 50:
+                    self._report_training_timing()
             updates += 1
             for name, value in losses.items():
                 totals[name] += value

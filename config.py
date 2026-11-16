@@ -43,6 +43,10 @@ WEIGHT_DECAY = 0.0001
 # Set to 1 for every update or 0 to disable training logs.
 TRAIN_LOG_INTERVAL = 50
 
+# Report global iterations 1..50 once, including startup and data loading.
+# Independent of loss logging; None disables both timing and its JSON report.
+TRAIN_TIMING_FILE = Path("training_timing.json")
+
 # Optional iteration-based scheduler. Step AFTER every optimizer update.
 LR_SCHEDULER = None
 LR_STEP_SIZE = 5000
@@ -54,7 +58,7 @@ VALIDATION_INTERVAL = 5000
 # 0 disables periodic saves; validation/final boundaries still save checkpoints.
 CHECKPOINT_INTERVAL = 1000
 # Relative to the run directory (normally /kaggle/working on Kaggle).
-# Set to None to disable file writes, e.g. for small loop tests.
+# Set to None to disable checkpoint/weight writes, e.g. for small loop tests.
 CHECKPOINT_DIR = Path("checkpoints")
 
 # Loss and assignment defaults used when the trainer builds these objects.

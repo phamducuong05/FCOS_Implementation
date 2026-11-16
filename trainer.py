@@ -7,6 +7,7 @@ import torch
 
 import config
 from checkpoint import load_checkpoint, save_checkpoint, save_weights
+from data.sampler import ResumableBatchSampler
 from evaluate import evaluate
 from loss import FCOSLoss
 from target_assignments import TargetAssigner
@@ -54,8 +55,9 @@ class Trainer:
 
     train() optionally evaluates and selects best weights by results['map'].
     CHECKPOINT_INTERVAL and VALIDATION_INTERVAL are independent. Checkpoints
-    contain optimizer/scheduler state and step counters, but no RNG/loader cursor;
-    resume begins a fresh data pass and does not reproduce the old shuffle.
+    contain optimizer/scheduler state and step counters. With a loader built using
+    resumable=True, they also preserve data order and the completed-batch cursor.
+    Conventional loaders cannot recover data order. No RNG state is restored.
     This trainer uses full precision, with no AMP or distributed training.
     """
 
@@ -65,6 +67,10 @@ class Trainer:
         self.device = torch.device(device)
         self.model = model.to(self.device)
         self.train_loader = train_loader
+        sampler = getattr(train_loader, "batch_sampler", None)
+        self.batch_sampler = sampler if isinstance(sampler, ResumableBatchSampler) else None
+        if self.batch_sampler is not None and not getattr(train_loader, "in_order", True):
+            raise ValueError("resumable sampling requires DataLoader in_order=True")
         self.criterion = criterion if criterion is not None else FCOSLoss(
             alpha=config.FOCAL_ALPHA, gamma=config.FOCAL_GAMMA,
         )
@@ -114,6 +120,10 @@ class Trainer:
         self.global_step += 1
         if self.scheduler is not None:
             self.scheduler.step()
+        if self.batch_sampler is not None:
+            # Reading/prefetching a batch does not mean it trained. Commit only
+            # after the update succeeds, before any checkpoint can be saved.
+            self.batch_sampler.mark_batch_complete()
         values = {name: value.detach().item() for name, value in losses.items()}
         values["total"] = total_loss.detach().item()
         return values
@@ -134,7 +144,8 @@ class Trainer:
         if directory is not None:
             save_checkpoint(self.model, self.optimizer, directory / "last_checkpoint.pth",
                             scheduler=self.scheduler, global_step=self.global_step,
-                            best_map=self.best_map, validation_pending=self.validation_pending)
+                            best_map=self.best_map, validation_pending=self.validation_pending,
+                            sampler=self.batch_sampler)
 
     def _validate(self, val_loader, metrics, postprocessor, directory):
         """Validate the current model, update best weights and clear pending work."""
@@ -150,16 +161,21 @@ class Trainer:
         self.validation_pending = False
 
     def resume(self, path):
-        """Restore model/optimizer/scheduler/progress, then start a fresh data pass.
+        """Restore model/optimizer/scheduler/progress and optional sampling state.
 
         The next train(max_iterations=N) stops at total step N, not N additional
         updates. Keep the previous best_weights.pth separately when moving runs:
         a resume checkpoint contains the latest model and the historical best score.
+        A resumable loader restores the old order and continues at the next
+        unfinished batch. An old checkpoint without sampling state requires a
+        conventional loader; its previous data position cannot be recovered.
         """
-        progress = load_checkpoint(self.model, self.optimizer, path, scheduler=self.scheduler)
+        progress = load_checkpoint(self.model, self.optimizer, path, scheduler=self.scheduler,
+                                   sampler=self.batch_sampler)
         self.global_step = progress["global_step"]
         self.best_map = progress["best_map"]
         self.validation_pending = progress["validation_pending"]
+        # Discard any old/prefetched batches; the new iterator uses restored order.
         self._train_iterator = None
         self.validation_history = []
         return progress

@@ -22,7 +22,7 @@ def build_dataloader(dataset, batch_size=None, num_workers=None, pin_memory=None
 
     resumable=True is training-only and exposes a ResumableBatchSampler at
     loader.batch_sampler. Its cursor must be committed after EACH successful
-    optimizer update. Keep this opt-in until the trainer supports that protocol.
+    optimizer update; Trainer handles this automatically. This remains opt-in.
     Use TRAIN_DROP_LAST=False to include every image before the next shuffle.
     """
     split = getattr(dataset, "split", None)

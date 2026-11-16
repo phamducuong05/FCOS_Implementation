@@ -2,7 +2,7 @@
 
 Weight files contain only model.state_dict(), suitable for best/final inference
 weights. Resume checkpoints also keep optimizer/scheduler state, global step,
-best validation mAP and whether validation still needs to finish.
+best validation mAP, pending validation and optional data sampling progress.
 """
 
 import math
@@ -76,7 +76,7 @@ def _validate_progress(global_step, best_map, validation_pending=False):
 
 
 def save_checkpoint(model, optimizer, path, *, scheduler=None,
-                    global_step, best_map=None, validation_pending=False):
+                    global_step, best_map=None, validation_pending=False, sampler=None):
     """Save a resume checkpoint AFTER an optimizer/scheduler update.
 
     global_step counts COMPLETED optimizer updates. Save after scheduler.step(),
@@ -84,28 +84,31 @@ def save_checkpoint(model, optimizer, path, *, scheduler=None,
     or None if no eligible validation result has been observed yet.
 
     Recreate the same model, optimizer groups, data and training settings
-    before resuming at the next iteration. Random states and the DataLoader
-    cursor are not saved; resume starts a fresh shuffled data pass. Set
-    validation_pending=True before validation so a failure during evaluation
-    can be retried from the saved model before any further training update.
+    before resuming at the next iteration. Pass the resumable batch sampler to
+    save its current order and completed-batch cursor alongside the weights.
+    Commit the batch with sampler.mark_batch_complete() BEFORE saving. No RNG
+    state is saved, so random augmentation is not reproduced on resume. Set
+    validation_pending=True before validation to retry an interrupted evaluation
+    before any further training update.
     Return the saved Path. A failed write preserves the previous checkpoint.
     """
     progress = _validate_progress(global_step, best_map, validation_pending)
     if scheduler is not None and scheduler.optimizer is not optimizer:
         raise ValueError("scheduler must belong to the supplied optimizer")
     payload = {
-        "format_version": 2,
+        "format_version": 3,
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
         "optimizer_type": type(optimizer).__name__,
         "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
         "scheduler_type": type(scheduler).__name__ if scheduler is not None else None,
         "progress": progress,
+        "data_state": sampler.state_dict() if sampler is not None else None,
     }
     return _atomic_save(payload, path)
 
 
-def load_checkpoint(model, optimizer, path, *, scheduler=None):
+def load_checkpoint(model, optimizer, path, *, scheduler=None, sampler=None):
     """Restore a resume checkpoint and return iteration progress.
 
     Move model to its training device BEFORE creating optimizer and scheduler.
@@ -117,6 +120,10 @@ def load_checkpoint(model, optimizer, path, *, scheduler=None):
     copy the returned progress into its trainer and resume at the NEXT iteration.
     It is not a loader for plain best/final weight files; use load_weights().
     Same optimizer/scheduler types and parameter-group ordering are required.
+    If data_state was saved, supply the compatible sampler and create a NEW
+    loader iterator after loading. A sampler/state mismatch raises before model
+    weights are loaded. Older files without data_state still work without a
+    sampler, but cannot recover a previous shuffle. No RNG state is restored.
     """
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     required = {
@@ -125,8 +132,10 @@ def load_checkpoint(model, optimizer, path, *, scheduler=None):
     }
     if not isinstance(checkpoint, dict) or not required.issubset(checkpoint):
         raise ValueError("file is not a complete resume checkpoint; use load_weights() for weight files")
-    if checkpoint["format_version"] not in (1, 2):
+    if checkpoint["format_version"] not in (1, 2, 3):
         raise ValueError("unsupported checkpoint format_version")
+    if checkpoint["format_version"] == 3 and "data_state" not in checkpoint:
+        raise ValueError("checkpoint is missing data_state")
     if checkpoint["optimizer_type"] != type(optimizer).__name__:
         raise ValueError("optimizer type does not match the saved checkpoint")
     scheduler_type = type(scheduler).__name__ if scheduler is not None else None
@@ -139,6 +148,16 @@ def load_checkpoint(model, optimizer, path, *, scheduler=None):
     saved_progress = checkpoint["progress"]
     progress = _validate_progress(saved_progress["global_step"], saved_progress["best_map"],
                                   saved_progress.get("validation_pending", False))
+
+    data_state = checkpoint.get("data_state")
+    if data_state is not None and sampler is None:
+        raise ValueError("checkpoint contains sampler state; supply a resumable batch sampler")
+    if sampler is not None:
+        if data_state is None:
+            raise ValueError("checkpoint has no sampler state; its previous data order cannot be restored")
+        # The sampler validates size, batch settings, order and cursor before
+        # changing itself. Reject incompatible loaders before loading weights.
+        sampler.load_state_dict(data_state)
 
     model.load_state_dict(checkpoint["model_state_dict"], strict=True)
     if scheduler is not None:

@@ -1,10 +1,11 @@
-"""Shared settings for COCO data loading and image augmentation."""
+"""Shared settings for COCO data, image transforms and the training skeleton."""
 
 from pathlib import Path
 
 
 COCO_ROOT = Path("/kaggle/input/datasets/awsaf49/coco-2017-dataset/coco2017")
 
+# Start with batch size 2 on a single GPU; lower it to 1 if VRAM is still tight.
 # DataLoader settings. Start with zero workers for local and notebook use.
 TRAIN_BATCH_SIZE = 2
 VAL_BATCH_SIZE = 2
@@ -30,3 +31,48 @@ COLOR_JITTER_CONTRAST = 0.2
 COLOR_JITTER_SATURATION = 0.2
 RESIZE_SIZES = (640, 672, 704, 736, 768, 800)
 RESIZE_MAX_SIZE = 1333
+
+# Initial experiment budget, not a full COCO convergence recipe.
+# An iteration is one optimizer update; this target is absolute when resuming.
+MAX_ITERATIONS = 10000
+# CUDA mixed precision: FP16 convolutions with FP32 parameters and losses.
+# CPU runs stay in FP32. Set False to compare against full-precision training.
+AMP_ENABLED = True
+OPTIMIZER = "sgd"  # "sgd" or "adamw".
+LEARNING_RATE = 0.001
+MOMENTUM = 0.9  # Used only by SGD.
+WEIGHT_DECAY = 0.0001
+
+# Print the first update of a run, every N global steps and a run mean.
+# Set to 1 for every update or 0 to disable training logs.
+TRAIN_LOG_INTERVAL = 50
+
+# Report global iterations 1..50 once, including startup and data loading.
+# Independent of loss logging; None disables both timing and its JSON report.
+TRAIN_TIMING_FILE = Path("training_timing.json")
+
+# Optional iteration-based scheduler. Step AFTER every optimizer update.
+LR_SCHEDULER = None
+LR_STEP_SIZE = 5000
+LR_GAMMA = 0.1
+
+# Full validation is independent of checkpoint frequency. It also runs at the
+# final iteration when a validation loader/metrics are supplied. 0: final only.
+VALIDATION_INTERVAL = 5000
+# 0 disables periodic saves; validation/final boundaries still save checkpoints.
+CHECKPOINT_INTERVAL = 1000
+# Relative to the run directory (normally /kaggle/working on Kaggle).
+# Set to None to disable checkpoint/weight writes, e.g. for small loop tests.
+CHECKPOINT_DIR = Path("checkpoints")
+
+# Loss and assignment defaults used when the trainer builds these objects.
+FOCAL_ALPHA = 0.25
+FOCAL_GAMMA = 2.0
+CENTER_SAMPLING_RADIUS = 0.0
+
+# Detection post-processing. Score threshold applies to sqrt(class * centerness).
+POST_SCORE_THRESHOLD = 0.05
+POST_NMS_THRESHOLD = 0.6
+POST_PRE_NMS_TOPK = 1000  # Per image and FPN level, across class candidates.
+POST_MAX_DETECTIONS = 100  # Per image, after merging all levels and class NMS.
+POST_MIN_BOX_SIZE = 0.0

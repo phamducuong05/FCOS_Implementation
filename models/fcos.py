@@ -1,0 +1,43 @@
+"""Combine the ResNet-50 backbone, feature pyramid and FCOS prediction head."""
+
+from torch import nn
+
+from .fpn import FPN
+from .head import FCOSHead
+from .resnet50 import ResNet50
+
+
+class FCOS(nn.Module):
+    """Run the complete feature extraction and prediction path.
+
+    Input: normalized, padded images [B, 3, H, W] from batch_images().
+    Return: (predictions, features).
+      predictions: the head's (class_logits, box_regression, centerness_logits)
+        tuple, each item a dictionary keyed p3 through p7.
+      features: FPN tensors p3 through p7, used by TargetAssigner to build grids.
+
+    Both train and eval modes return this same structure. Padding, target
+    assignment, loss, box decoding and NMS are handled outside this module.
+    pretrained_backbone loads ImageNet weights only into ResNet-50; FPN and
+    head start with new weights. All parameters remain trainable by default.
+    """
+
+    def __init__(self, num_classes=80, pretrained_backbone=False,
+                 prior_probability=0.01, progress=True):
+        super().__init__()
+
+        # Register all three parts as child modules so parameters(), to(),
+        # train(), eval() and state_dict() apply to the complete model.
+        self.backbone = ResNet50(pretrained=pretrained_backbone, progress=progress)
+        self.fpn = FPN()
+        self.head = FCOSHead(
+            in_channels=self.fpn.out_channels,
+            num_classes=num_classes,
+            prior_probability=prior_probability,
+        )
+
+    def forward(self, images):
+        backbone_features = self.backbone(images)  # C3, C4, C5.
+        features = self.fpn(backbone_features)     # P3, P4, P5, P6, P7.
+        predictions = self.head(features)         # Three prediction branches.
+        return predictions, features

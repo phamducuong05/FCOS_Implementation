@@ -1,4 +1,4 @@
-"""Geometry and COCO label helpers shared by FCOS training and inference."""
+"""Image batching, geometry and COCO label helpers shared by FCOS."""
 
 import torch
 
@@ -11,6 +11,42 @@ COCO_CATEGORY_IDS = (
     59, 60, 61, 62, 63, 64, 65, 67, 70, 72, 73, 74, 75, 76, 77, 78, 79,
     80, 81, 82, 84, 85, 86, 87, 88, 89, 90,
 )
+
+
+def batch_images(images, size_divisible=32):
+    """Pad normalized RGB images into a batch and retain unpadded sizes.
+
+    Input: a nonempty list of [3, H, W] tensors sharing dtype and device.
+    Return: (batched_images [B, 3, H_pad, W_pad], image_sizes).
+    image_sizes contains original (height, width) pairs in input order.
+
+    The largest height and width in THIS batch are rounded up independently
+    to multiples of size_divisible. Images keep their top-left origin; zeros
+    are added only at the bottom/right, so boxes do not need to move.
+    This function does not resize, normalize or transfer images to a device.
+    """
+    if not images:
+        raise ValueError("images must contain at least one image")
+    if not isinstance(size_divisible, int) or size_divisible <= 0:
+        raise ValueError("size_divisible must be a positive integer")
+    if any(not isinstance(image, torch.Tensor) or image.ndim != 3
+           or image.shape[0] != 3 or min(image.shape[-2:]) <= 0 for image in images):
+        raise ValueError("each image must have shape [3, H, W] with positive H and W")
+    if any(image.dtype != images[0].dtype or image.device != images[0].device for image in images):
+        raise ValueError("all images must share dtype and device")
+
+    # Save real image extents BEFORE padding for TargetAssigner's valid-point mask.
+    image_sizes = [tuple(image.shape[-2:]) for image in images]
+    max_height = max(height for height, width in image_sizes)
+    max_width = max(width for height, width in image_sizes)
+    padded_height = ((max_height + size_divisible - 1) // size_divisible) * size_divisible
+    padded_width = ((max_width + size_divisible - 1) // size_divisible) * size_divisible
+
+    # Allocate on the input device with the same dtype; padded pixels stay zero.
+    batched_images = images[0].new_zeros((len(images), 3, padded_height, padded_width))
+    for index, (image, (height, width)) in enumerate(zip(images, image_sizes)):
+        batched_images[index, :, :height, :width] = image
+    return batched_images, image_sizes
 
 
 def generate_points(height, width, stride, device=None):

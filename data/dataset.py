@@ -14,12 +14,15 @@ class COCODataset(Dataset):
     Images are normalized RGB float32 tensors [C, H, W], using IMAGE_MEAN
     and IMAGE_STD from config.py after scaling pixels to [0, 1]. Targets contain
     boxes [N, 4] in COCO format [x, y, width, height] and labels [N]
-    containing the original COCO category IDs. When augmentation is None,
+    containing the original COCO category IDs. Targets also contain image_id
+    (an integer from the JSON) and original_size (height, width) BEFORE any
+    transforms. These fields let evaluation identify GT and undo resize.
+    When augmentation is None,
     use the train or val default from config.py.
     """
 
     def __init__(self, coco_root=None, split="train", augmentation=None):
-        self.samples = read_data(coco_root=coco_root, split=split)
+        self.samples = read_data(coco_root=coco_root, split=split, include_image_ids=True)
         self.split = split
         if augmentation is None:
             augmentation = (
@@ -32,12 +35,15 @@ class COCODataset(Dataset):
         return len(self.samples)
 
     def __getitem__(self, index):
-        image_path, annotations = self.samples[index]
+        image_path, annotations, image_id = self.samples[index]
 
         with Image.open(image_path) as image:
             image = image.convert("RGB")
+        original_size = (image.height, image.width)
 
         target = {
+            "image_id": image_id,
+            "original_size": original_size,
             "boxes": torch.tensor(
                 [annotation["bbox"] for annotation in annotations],
                 dtype=torch.float32,

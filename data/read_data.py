@@ -4,13 +4,16 @@ from pathlib import Path
 import config
 
 
-def read_data(coco_root=None, split="train"):
+def read_data(coco_root=None, split="train", include_image_ids=False):
     """Return (image_path, annotations) pairs for files in train2017 or val2017.
 
     Each image path is a string. Each annotation contains bbox, category_id,
     area, id, image_id, and iscrowd. Bounding boxes retain the COCO format
     [x, y, width, height]. Images without annotations have an empty list.
     Files absent from the JSON images list are skipped.
+    With include_image_ids=True, return (image_path, annotations, image_id)
+    triples instead. IDs come from the JSON images list, including empty-GT
+    images; they are not inferred from filenames or annotation presence.
     """
     if split not in ("train", "val"):
         raise ValueError("split must be 'train' or 'val'")
@@ -39,8 +42,9 @@ def read_data(coco_root=None, split="train"):
     for image_path in sorted(image_dir.iterdir()):
         if image_path.is_file() and image_path.name in image_ids:
             image_id = image_ids[image_path.name]
-            image_annotation_pairs.append(
-                (str(image_path), annotations_by_image[image_id])
-            )
+            sample = (str(image_path), annotations_by_image[image_id])
+            if include_image_ids:
+                sample = (*sample, image_id)
+            image_annotation_pairs.append(sample)
 
     return image_annotation_pairs

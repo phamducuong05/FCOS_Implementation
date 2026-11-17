@@ -8,7 +8,8 @@ class ResumableBatchSampler(Sampler):
     """Keep one index permutation until every batch has finished training.
 
     Iterating may read ahead, so it NEVER advances the saved training cursor.
-    The trainer must call mark_batch_complete() after each successful update.
+    The trainer must call mark_batch_complete() after a finished batch attempt,
+    including an intentional AMP overflow skip, but never after an exception.
     Recreating an iterator repeats any batches that were read but not completed.
     len(sampler) is the number of batches in a FULL pass, including after resume.
     """

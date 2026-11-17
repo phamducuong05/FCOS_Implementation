@@ -60,7 +60,8 @@ class Trainer:
     contain optimizer/scheduler state and step counters. With a loader built using
     resumable=True, they also preserve data order and the completed-batch cursor.
     Conventional loaders cannot recover data order. No RNG state is restored.
-    This trainer uses full precision, with no AMP or distributed training.
+    CUDA training optionally uses FP16 autocast and gradient scaling. Parameters,
+    assignment and losses remain FP32. CPU training uses full precision.
     """
 
     def __init__(self, model, train_loader, device=None, criterion=None, assigner=None):
@@ -82,6 +83,8 @@ class Trainer:
         )
         self.optimizer = build_optimizer(self.model)
         self.scheduler = build_scheduler(self.optimizer)
+        self.amp_enabled = config.AMP_ENABLED and self.device.type == "cuda"
+        self.scaler = torch.amp.GradScaler("cuda", enabled=self.amp_enabled)
         self.global_step = 0
         self.best_map = None
         self.validation_pending = False
@@ -105,29 +108,48 @@ class Trainer:
                 raise ValueError("train_loader produced no batches; it must be nonempty and re-iterable") from None
 
     def train_one_step(self):
-        """Run ONE optimizer/scheduler update and return detached branch losses."""
+        """Attempt one update; return detached losses, or None on AMP overflow.
+
+        An overflow consumes the batch and lowers the scale, but leaves model
+        parameters, global_step and scheduler unchanged. train() then tries the
+        next batch. No checkpoint is written in the middle of this attempt.
+        """
         self.model.train()
         self.criterion.train()
         images, targets = self._next_batch()
         images, image_sizes = batch_images(images)
         images = images.to(self.device)
         self.optimizer.zero_grad(set_to_none=True)
-        predictions, features = self.model(images)
+        # Autocast selects FP16 for suitable operations (such as convolutions).
+        # Keep master weights FP32; do not call model.half() or images.half().
+        with torch.autocast(device_type=self.device.type, dtype=torch.float16,
+                            enabled=self.amp_enabled):
+            predictions, features = self.model(images)
+        # Existing loss helpers cast logits/distances to FP32. Assignment also
+        # runs outside autocast so geometric calculations retain their precision.
         assigned = self.assigner(features, targets, image_sizes)
         losses = self.criterion(predictions, assigned)
         total_loss = sum(losses.values())
-        total_loss.backward()
+        self.scaler.scale(total_loss).backward()
 
         # Log the LR USED by this update, before StepLR changes the next LR.
         self._last_learning_rates = [group["lr"] for group in self.optimizer.param_groups]
-        self.optimizer.step()
+        previous_scale = self.scaler.get_scale()
+        self.scaler.step(self.optimizer)
+        self.scaler.update()
+        if self.batch_sampler is not None:
+            # A completed backward/step attempt consumes this batch, including
+            # overflow skips. Exceptions above do not advance the saved cursor.
+            self.batch_sampler.mark_batch_complete()
+        if self.scaler.get_scale() < previous_scale:
+            # GradScaler skipped optimizer.step() because gradients were not
+            # finite. Do not advance update-based scheduling, logs or checkpoints.
+            print(f"AMP overflow before iter={self.global_step + 1}: skipped update; "
+                  f"scale={self.scaler.get_scale():g}", flush=True)
+            return None
         self.global_step += 1
         if self.scheduler is not None:
             self.scheduler.step()
-        if self.batch_sampler is not None:
-            # Reading/prefetching a batch does not mean it trained. Commit only
-            # after the update succeeds, before any checkpoint can be saved.
-            self.batch_sampler.mark_batch_complete()
         values = {name: value.detach().item() for name, value in losses.items()}
         values["total"] = total_loss.detach().item()
         return values
@@ -149,7 +171,7 @@ class Trainer:
             save_checkpoint(self.model, self.optimizer, directory / "last_checkpoint.pth",
                             scheduler=self.scheduler, global_step=self.global_step,
                             best_map=self.best_map, validation_pending=self.validation_pending,
-                            sampler=self.batch_sampler)
+                            sampler=self.batch_sampler, scaler=self.scaler)
 
     def _report_training_timing(self):
         """Write JSON and print the first 50 updates' table before evaluation."""
@@ -203,7 +225,7 @@ class Trainer:
         self.validation_pending = False
 
     def resume(self, path):
-        """Restore model/optimizer/scheduler/progress and optional sampling state.
+        """Restore model/optimizer/scheduler/scaler/progress and sampling state.
 
         The next train(max_iterations=N) stops at total step N, not N additional
         updates. Keep the previous best_weights.pth separately when moving runs:
@@ -213,7 +235,7 @@ class Trainer:
         conventional loader; its previous data position cannot be recovered.
         """
         progress = load_checkpoint(self.model, self.optimizer, path, scheduler=self.scheduler,
-                                   sampler=self.batch_sampler)
+                                   sampler=self.batch_sampler, scaler=self.scaler)
         self.global_step = progress["global_step"]
         self.best_map = progress["best_map"]
         self.validation_pending = progress["validation_pending"]
@@ -273,6 +295,10 @@ class Trainer:
                     torch.cuda.synchronize(self.device)
                 started = perf_counter()
             losses = self.train_one_step()
+            if losses is None:
+                # Overflow is not a completed global iteration. Measure/log only
+                # successful updates; the next batch can retry with a lower scale.
+                continue
             if measure:
                 # CUDA operations are asynchronous; wait before reading elapsed
                 # wall time. This synchronization is limited to global steps 1..50.

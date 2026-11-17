@@ -5,6 +5,7 @@ from pathlib import Path
 
 COCO_ROOT = Path("/kaggle/input/datasets/awsaf49/coco-2017-dataset/coco2017")
 
+# Start with batch size 2 on a single GPU; lower it to 1 if VRAM is still tight.
 # DataLoader settings. Start with zero workers for local and notebook use.
 TRAIN_BATCH_SIZE = 2
 VAL_BATCH_SIZE = 2
@@ -34,6 +35,9 @@ RESIZE_MAX_SIZE = 1333
 # Initial experiment budget, not a full COCO convergence recipe.
 # An iteration is one optimizer update; this target is absolute when resuming.
 MAX_ITERATIONS = 10000
+# CUDA mixed precision: FP16 convolutions with FP32 parameters and losses.
+# CPU runs stay in FP32. Set False to compare against full-precision training.
+AMP_ENABLED = True
 OPTIMIZER = "sgd"  # "sgd" or "adamw".
 LEARNING_RATE = 0.001
 MOMENTUM = 0.9  # Used only by SGD.

@@ -13,6 +13,7 @@ from data.sampler import ResumableBatchSampler
 from evaluate import evaluate
 from loss import FCOSLoss
 from target_assignments import TargetAssigner
+from training_monitor import TrainingHistory
 from utils import batch_images
 
 
@@ -89,6 +90,8 @@ class Trainer:
         self.best_map = None
         self.validation_pending = False
         self.validation_history = []
+        self.history = TrainingHistory()
+        self._history_prepared = False
         self._train_iterator = None
         self._last_learning_rates = []
         self._iteration_seconds = []
@@ -227,6 +230,9 @@ class Trainer:
                       f" | {directory / 'best_weights.pth'}", flush=True)
             self.best_map = score
         self.validation_history.append({"global_step": self.global_step, "metrics": results})
+        self.history.append("validation", self.global_step,
+                            metrics={name: (float(results[name]) if math.isfinite(float(results[name])) else None)
+                                     for name in ("map", "map_50", "map_75") if name in results})
         self.validation_pending = False
 
     def resume(self, path):
@@ -250,6 +256,8 @@ class Trainer:
         # Discard any old/prefetched batches; the new iterator uses restored order.
         self._train_iterator = None
         self.validation_history = []
+        self.history = TrainingHistory()
+        self._history_prepared = False
         return progress
 
     def train(self, max_iterations=None, *, val_loader=None, metrics=None, postprocessor=None):
@@ -286,6 +294,12 @@ class Trainer:
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{name} must be a nonnegative integer")
         directory = Path(config.CHECKPOINT_DIR) if config.CHECKPOINT_DIR is not None else None
+        if not self._history_prepared:
+            path = (directory.parent / config.TRAIN_HISTORY_FILE
+                    if directory is not None and config.TRAIN_HISTORY_FILE is not None else None)
+            self.history = TrainingHistory(path)
+            self.history.prepare(self.global_step, self.validation_pending)
+            self._history_prepared = True
         if self.validation_pending:
             self._validate(val_loader, metrics, postprocessor, directory)
             self._save_checkpoint(directory)
@@ -321,6 +335,8 @@ class Trainer:
                 totals[name] += value
             if config.TRAIN_LOG_INTERVAL > 0 and (updates == 1 or self.global_step % config.TRAIN_LOG_INTERVAL == 0):
                 self._print_training_log(losses, self._last_learning_rates)
+                self.history.append("train", self.global_step, losses=losses,
+                                    learning_rates=self._last_learning_rates)
 
             final_step = self.global_step == max_iterations
             validate_now = val_loader is not None and (
@@ -334,6 +350,10 @@ class Trainer:
                 self._validate(val_loader, metrics, postprocessor, directory)
                 self._save_checkpoint(directory)
 
+        if updates:
+            # Capture the last update even if the stop falls between log steps.
+            self.history.append("train", self.global_step, losses=losses,
+                                learning_rates=self._last_learning_rates)
         if directory is not None:
             save_weights(self.model, directory / "final_weights.pth")
             print(f"Saved final weights | iter={self.global_step}"

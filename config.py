@@ -57,6 +57,9 @@ WEIGHT_DECAY = 0.0001
 # Print the first update of a run, every N global steps and a run mean.
 # Set to 1 for every update or 0 to disable training logs.
 TRAIN_LOG_INTERVAL = 50
+# Save batch losses/LR at log steps and at the last successful update.
+# None disables the history file; checkpoint writes must also be enabled.
+TRAIN_HISTORY_FILE = Path("training_history.jsonl")
 
 # Report global iterations 1..50 once, including startup and data loading.
 # Independent of loss logging; None disables both timing and its JSON report.

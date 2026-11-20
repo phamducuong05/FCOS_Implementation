@@ -2,3 +2,6 @@ __pycache__/
 *.py[cod]
 checkpoints/
 training_timing.json
+training_history.jsonl
+loss_curves.png
+.test_tmp/

@@ -1,9 +1,10 @@
 """Assign ground-truth class, box distances and centerness to FPN points."""
 
 import torch
+import config
 
 from utils import (
-    coco_labels_to_contiguous,
+    labels_to_contiguous,
     compute_centerness,
     compute_ltrb,
     generate_points,
@@ -12,16 +13,16 @@ from utils import (
 
 
 class TargetAssigner:
-    """FCOS assignment for the current COCO Dataset and P3-P7 FPN.
+    """FCOS assignment for normalized detection targets and P3-P7 FPN.
 
     Call with (features, targets, image_sizes):
       features: dict p3..p7 of tensors [B, C, H, W].
-      targets: B dictionaries with boxes [G, 4] in COCO xywh format and
-        labels [G] holding raw COCO category IDs, as returned by COCODataset.
+      targets: B dictionaries with boxes [G, 4] in xywh format and labels [G]
+        holding dataset category IDs. Optional ignore_boxes contains difficult GT.
       image_sizes: B (height, width) pairs AFTER resize and BEFORE padding.
 
     Output tensors flatten levels in p3..p7 order, then row-major per level:
-      labels [B, P]: 1..80 foreground, 0 background, -1 ignored padding.
+      labels [B, P]: 1..C foreground, 0 background, -1 ignored points.
       regression [B, P, 4]: (l, t, r, b) distances in image pixels.
       centerness [B, P]: targets in [0, 1] for positive points.
       positive_mask [B, P]: regression/centerness loss must use only these.
@@ -39,11 +40,12 @@ class TargetAssigner:
     strides = (8, 16, 32, 64, 128)
     regression_ranges = ((0, 64), (64, 128), (128, 256), (256, 512), (512, float("inf")))
 
-    def __init__(self, center_sampling_radius=0.0):
+    def __init__(self, center_sampling_radius=0.0, category_ids=None):
         # Zero disables center sampling; positive values restrict candidate points.
         if center_sampling_radius < 0:
             raise ValueError("center_sampling_radius must be nonnegative")
         self.center_sampling_radius = center_sampling_radius
+        self.category_ids = config.CATEGORY_IDS if category_ids is None else tuple(category_ids)
 
     # Targets come from geometry and annotations, so no gradient graph is needed.
     @torch.no_grad()
@@ -95,9 +97,9 @@ class TargetAssigner:
             if not torch.isfinite(boxes_xywh).all() or (boxes_xywh[:, 2:] <= 0).any():
                 raise ValueError("boxes must be finite with positive width and height")
             # Convert boxes [G, 4] to xyxy for distance calculations, and map raw
-            # COCO category IDs to 1..80. Area is width * height, not a point distance.
+            # dataset category IDs to 1..C. Area is width * height, not a point distance.
             boxes = xywh_to_xyxy(boxes_xywh)
-            gt_labels = coco_labels_to_contiguous(raw_labels)
+            gt_labels = labels_to_contiguous(raw_labels, self.category_ids)
             areas = boxes_xywh[:, 2] * boxes_xywh[:, 3]
 
             # offset tracks where the current level starts in the flattened P axis.
@@ -178,6 +180,23 @@ class TargetAssigner:
 
                 # The next level writes immediately after the current level's slice.
                 offset = end
+
+            # Difficult VOC objects do not supervise regression/classification.
+            # Keep regular positives when regular and difficult boxes overlap.
+            if "ignore_boxes" in target:
+                ignored = target["ignore_boxes"].to(device=device, dtype=torch.float32)
+                if (ignored.ndim != 2 or ignored.shape[1] != 4 or not torch.isfinite(ignored).all()
+                        or (ignored[:, 2:] <= 0).any()):
+                    raise ValueError("ignore_boxes must be finite positive XYWH boxes [N, 4]")
+                if len(ignored):
+                    # Compare all FPN points with all difficult boxes: [P, G, 4].
+                    # Positive distances to every edge mean strictly inside a box;
+                    # any(dim=1) accepts membership in at least one difficult box.
+                    inside_ignored = (compute_ltrb(torch.cat(points_per_level), xywh_to_xyxy(ignored))
+                                      .min(dim=-1).values > 0).any(dim=1)
+                    # Only replace background (0). Regular positives take priority,
+                    # and padding points already ignored (-1) stay unchanged.
+                    labels[image_index, inside_ignored & (labels[image_index] == 0)] = -1
 
         # Flatten point coordinates in the SAME P3-P7 order as the target tensors.
         # positive_mask selects regression/centerness supervision; classification

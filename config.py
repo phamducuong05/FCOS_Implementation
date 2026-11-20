@@ -1,9 +1,20 @@
-"""Shared settings for COCO data, image transforms and the training skeleton."""
+"""Shared settings for VOC0712 data, image transforms and training."""
 
 from pathlib import Path
 
 
-COCO_ROOT = Path("/kaggle/input/datasets/awsaf49/coco-2017-dataset/coco2017")
+VOC_ROOT = Path("/kaggle/input/voc0712/VOC_dataset/VOCdevkit")
+VOC_VAL_FRACTION = 0.1
+VOC_SPLIT_SEED = 42
+VOC_CLASSES = (
+    "aeroplane", "bicycle", "bird", "boat", "bottle", "bus", "car", "cat",
+    "chair", "cow", "diningtable", "dog", "horse", "motorbike", "person",
+    "pottedplant", "sheep", "sofa", "train", "tvmonitor",
+)
+NUM_CLASSES = len(VOC_CLASSES)
+CATEGORY_IDS = tuple(range(1, NUM_CLASSES + 1))
+# Retained only for the optional legacy COCO reader.
+COCO_ROOT = Path("/kaggle/input/coco-2017-dataset/coco2017")
 
 # Start with batch size 2 on a single GPU; lower it to 1 if VRAM is still tight.
 # DataLoader settings. Start with zero workers for local and notebook use.

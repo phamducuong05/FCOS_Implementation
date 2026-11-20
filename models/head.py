@@ -4,6 +4,7 @@ import math
 
 import torch
 from torch import nn
+import config
 
 
 class FCOSHead(nn.Module):
@@ -25,8 +26,9 @@ class FCOSHead(nn.Module):
 
     level_names = ("p3", "p4", "p5", "p6", "p7")
 
-    def __init__(self, in_channels=256, num_classes=80, prior_probability=0.01):
+    def __init__(self, in_channels=256, num_classes=None, prior_probability=0.01):
         super().__init__()
+        num_classes = config.NUM_CLASSES if num_classes is None else num_classes
         if in_channels <= 0 or in_channels % 32 != 0:
             raise ValueError("in_channels must be positive and divisible by 32 for GroupNorm")
         if num_classes <= 0:

@@ -27,7 +27,7 @@ class FCOSHeadTests(unittest.TestCase):
         with torch.no_grad():
             classification, regression, centerness = head(features)
 
-        for branch, channels in ((classification, 80), (regression, 4), (centerness, 1)):
+        for branch, channels in ((classification, 20), (regression, 4), (centerness, 1)):
             self.assertEqual(tuple(branch), head.level_names)
             for name in head.level_names:
                 self.assertEqual(branch[name].shape, (2, channels, *features[name].shape[-2:]))
@@ -76,7 +76,7 @@ class FCOSHeadTests(unittest.TestCase):
 
         # Flatten in the same P3-P7, then row-major order as TargetAssigner.
         flattened = []
-        for branch, channels in ((classification, 80), (regression, 4), (centerness, 1)):
+        for branch, channels in ((classification, 20), (regression, 4), (centerness, 1)):
             flat = torch.cat([
                 branch[name].permute(0, 2, 3, 1).reshape(1, -1, channels)
                 for name in head.level_names

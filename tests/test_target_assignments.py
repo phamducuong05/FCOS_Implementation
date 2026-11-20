@@ -39,7 +39,7 @@ class TargetAssignmentTests(unittest.TestCase):
     def test_single_box_targets_and_coco_label_mapping(self):
         target = make_target([[0, 0, 16, 16]], [13])
         boxes_before = target["boxes"].clone()
-        result = TargetAssigner()(make_features(), [target], [(128, 128)])
+        result = TargetAssigner(category_ids=COCO_CATEGORY_IDS)(make_features(), [target], [(128, 128)])
         index = point_index(result, 4, 4)
         self.assertEqual(result["labels"][0, index].item(), 12)
         torch.testing.assert_close(result["regression"][0, index], torch.tensor([4., 4., 12., 12.]))
@@ -53,7 +53,7 @@ class TargetAssignmentTests(unittest.TestCase):
 
     def test_smallest_valid_box_wins(self):
         target = make_target([[0, 0, 64, 64], [16, 16, 8, 8]], [1, 90])
-        result = TargetAssigner()(make_features(), [target], [(128, 128)])
+        result = TargetAssigner(category_ids=COCO_CATEGORY_IDS)(make_features(), [target], [(128, 128)])
         index = point_index(result, 20, 20)
         self.assertEqual(result["labels"][0, index].item(), 80)
         torch.testing.assert_close(result["regression"][0, index], torch.full((4,), 4.))

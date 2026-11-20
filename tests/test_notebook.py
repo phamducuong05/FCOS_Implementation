@@ -12,7 +12,7 @@ from PIL import Image
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NOTEBOOK = ROOT / "notebooks" / "fcos_coco2017_kaggle.ipynb"
+NOTEBOOK = ROOT / "notebooks" / "fcos_voc0712_kaggle.ipynb"
 
 
 class KaggleNotebookTests(unittest.TestCase):
@@ -34,7 +34,7 @@ class KaggleNotebookTests(unittest.TestCase):
         for name in ("data/sampler.py", "post_process.py", "metrics.py", "evaluate.py", "checkpoint.py", "trainer.py"):
             self.assertIn(name, snapshot)
         for name, digest in snapshot.items():
-            self.assertEqual(hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), digest, name)
+            self.assertEqual(hashlib.sha256((ROOT / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest(), digest, name)
         for cell in self.notebook["cells"]:
             metadata = cell.get("metadata", {})
             if "repo-source" not in metadata.get("tags", []):
@@ -55,42 +55,24 @@ class KaggleNotebookTests(unittest.TestCase):
                 self.assertIsNone(cell.get("execution_count"))
 
     def test_notebook_training_cell_runs_validation_and_resumes_saved_order(self):
+        from test_voc import make_voc_fixture
         namespace = self.execute_source_cells()
-        self.assertIn("ResumableBatchSampler", namespace)
-        self.assertIn("COCOMetrics", namespace)
         settings = namespace["config"]
         with tempfile.TemporaryDirectory() as temporary, redirect_stdout(StringIO()):
-            root = Path(temporary)
-            (root / "annotations").mkdir()
-            for split, base_id in (("train", 100), ("val", 200)):
-                images = []
-                annotations = []
-                (root / f"{split}2017").mkdir()
-                for index in range(2):
-                    name = f"{index}.png"
-                    image_id = base_id + index
-                    Image.new("RGB", (96, 64), "white").save(root / f"{split}2017" / name)
-                    images.append({"id": image_id, "file_name": name, "width": 96, "height": 64})
-                    annotations.append({"id": index + 1, "image_id": image_id, "category_id": 1,
-                                        "bbox": [2, 2, 24, 24], "area": 576, "iscrowd": 0})
-                categories = [{"id": category_id, "name": f"category_{category_id}", "supercategory": "object"}
-                              for category_id in namespace["COCO_CATEGORY_IDS"]]
-                payload = {"images": images, "annotations": annotations, "categories": categories}
-                (root / "annotations" / f"instances_{split}2017.json").write_text(json.dumps(payload), encoding="utf-8")
-            settings.COCO_ROOT = root
+            root = make_voc_fixture(temporary)
+            settings.VOC_ROOT = root
+            settings.VOC_VAL_FRACTION = .25
             settings.RESIZE_SIZES = (64,)
             settings.RESIZE_MAX_SIZE = 96
             settings.CHECKPOINT_DIR = root / "output" / "checkpoints"
-            settings.TRAIN_TIMING_FILE = root / "output" / "training_timing.json"
+            settings.TRAIN_TIMING_FILE = None
             settings.MAX_ITERATIONS = 1
             settings.TRAIN_LOG_INTERVAL = 0
             settings.TRAIN_BATCH_SIZE = settings.VAL_BATCH_SIZE = 2
-            train_dataset = namespace["COCODataset"](root, "train")
-            val_dataset = namespace["COCODataset"](root, "val", augmentation=False)
+            train_dataset = namespace["VOCDataset"](root, "train")
+            val_dataset = namespace["VOCDataset"](root, "val", augmentation=False)
             namespace.update(
                 train_dataset=train_dataset, val_dataset=val_dataset,
-                train_loader=namespace["build_dataloader"](train_dataset, resumable=True),
-                val_loader=namespace["build_dataloader"](val_dataset),
                 RUN_TRAINING=True, PRETRAINED_BACKBONE=False, RESUME_CHECKPOINT=None,
                 DEVICE=torch.device("cpu"), OUTPUT_DIR=root / "output", display=lambda value: None,
             )
@@ -101,6 +83,7 @@ class KaggleNotebookTests(unittest.TestCase):
             exec("".join(run_cell["source"]), namespace)
             trainer = namespace["trainer"]
             self.assertEqual(trainer.global_step, 1)
+            self.assertEqual(trainer.model.head.cls_logits.out_channels, 20)
             self.assertEqual(len(trainer.validation_history), 1)
             saved = settings.CHECKPOINT_DIR / "last_checkpoint.pth"
             payload = torch.load(saved, weights_only=True)
@@ -112,12 +95,55 @@ class KaggleNotebookTests(unittest.TestCase):
             namespace["RESUME_CHECKPOINT"] = saved
             exec("".join(run_cell["source"]), namespace)
             self.assertEqual(namespace["trainer"].global_step, 2)
-            namespace.update(RUN_EVALUATION=True, EVALUATION_WEIGHTS=settings.CHECKPOINT_DIR / "best_weights.pth")
+            self.assertEqual(namespace["trainer"].batch_sampler.state_dict()["next_batch"], 2)
+            namespace.update(RUN_EVALUATION=True, EVALUATION_SPLIT="test",
+                             EVALUATION_WEIGHTS=settings.CHECKPOINT_DIR / "best_weights.pth")
             evaluation_cell = next(cell for cell in self.notebook["cells"]
                                    if "evaluation-run" in cell.get("metadata", {}).get("tags", []))
             exec("".join(evaluation_cell["source"]), namespace)
             self.assertIn("map_50", namespace["evaluation_results"])
-            self.assertEqual(len(namespace["evaluation_results"]["per_class"]), 80)
+            self.assertEqual(len(namespace["evaluation_results"]["per_class"]), 20)
+
+    def test_all_notebook_cells_run_on_voc_fixture(self):
+        import matplotlib
+        matplotlib.use("Agg", force=True)
+        import matplotlib.pyplot as plt
+        self.addCleanup(setattr, plt, "show", plt.show)
+        from test_voc import make_voc_fixture
+        namespace = {"__name__": "__main__"}
+        with tempfile.TemporaryDirectory() as temporary, redirect_stdout(StringIO()):
+            root = make_voc_fixture(temporary)
+            for index, cell in enumerate(self.notebook["cells"]):
+                if cell["cell_type"] != "code":
+                    continue
+                tags = cell.get("metadata", {}).get("tags", [])
+                exec(compile("".join(cell["source"]), f"voc-notebook-cell-{index}", "exec"), namespace)
+                if "setup" in tags:
+                    namespace["DEVICE"] = torch.device("cpu")
+                    plt.show = lambda: None
+                if "notebook-settings" in tags:
+                    settings = namespace["config"]
+                    settings.VOC_ROOT = root
+                    settings.VOC_VAL_FRACTION = .25
+                    settings.TRAIN_AUGMENTATION = False
+                    settings.RESIZE_SIZES = (64,)
+                    settings.RESIZE_MAX_SIZE = 96
+                    settings.MAX_ITERATIONS = 2
+                    settings.TRAIN_LOG_INTERVAL = 0
+                    settings.CHECKPOINT_DIR = root / "output" / "checkpoints"
+                    settings.TRAIN_TIMING_FILE = None
+                    namespace.update(VOC_ROOT_OVERRIDE=root, RUN_TRAINING=True,
+                                     PRETRAINED_BACKBONE=False, RUN_EVALUATION=True,
+                                     EVALUATION_SPLIT="test", OUTPUT_DIR=root / "output")
+                for number in plt.get_fignums():
+                    plt.figure(number).canvas.draw()
+                plt.close("all")
+            self.assertEqual(namespace["trainer"].global_step, 2)
+            self.assertEqual(len(namespace["train_dataset"]), 6)
+            self.assertEqual(len(namespace["val_dataset"]), 2)
+            self.assertFalse(namespace["train_dataset"].augmentation)
+            self.assertEqual(len(namespace["evaluation_results"]["per_class"]), 20)
+            self.assertTrue((settings.CHECKPOINT_DIR / "last_checkpoint.pth").is_file())
 
 
 if __name__ == "__main__":

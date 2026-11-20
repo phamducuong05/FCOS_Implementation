@@ -52,9 +52,12 @@ class RandomHorizontalFlip:
 
         width = image.width
         image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-        boxes = target["boxes"].clone()
-        boxes[:, 0] = width - boxes[:, 0] - boxes[:, 2]
-        target = {**target, "boxes": boxes}
+        target = dict(target)
+        for key in ("boxes", "ignore_boxes"):
+            if key in target:
+                boxes = target[key].clone()
+                boxes[:, 0] = width - boxes[:, 0] - boxes[:, 2]
+                target[key] = boxes
         return image, target
 
 
@@ -110,7 +113,10 @@ class RandomResize:
         scale_factors = boxes.new_tensor(
             [new_width / width, new_height / height] * 2
         )
-        target = {**target, "boxes": boxes * scale_factors}
+        target = dict(target)
+        for key in ("boxes", "ignore_boxes"):
+            if key in target:
+                target[key] = target[key] * scale_factors
         return image, target
 
 

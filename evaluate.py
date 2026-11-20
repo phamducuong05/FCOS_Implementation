@@ -20,7 +20,7 @@ def print_evaluation_results(results, global_step=None):
     per_class = results["per_class"]
     name_width = max([16] + [len(values["name"]) for values in per_class.values()])
     lines = [
-        f"{title} - COCO validation",
+        f"{title} - detection validation (COCO-style AP)",
         f"  mAP @[0.50:0.95] : {format_metric(results['map'])}",
         f"  mAP @0.50       : {format_metric(results['map_50'])}",
         f"  mAP @0.75       : {format_metric(results['map_75'])}",

@@ -6,6 +6,7 @@ import config
 
 from .read_data import read_data
 from .transforms import get_transform
+from .voc import read_voc_data, resolve_voc_root
 
 
 class COCODataset(Dataset):
@@ -54,4 +55,40 @@ class COCODataset(Dataset):
             ),
         }
 
+        return self.transforms(image, target)
+
+
+class VOCDataset(Dataset):
+    def __init__(self, voc_root=None, split="train", augmentation=None):
+        self.root = resolve_voc_root(voc_root)
+        # Keep per-image samples for training and original GT for evaluation.
+        self.samples, self.annotations = read_voc_data(self.root, split)
+        self.split = split
+        # Model label k uses classification channel k - 1, for k in 1..20.
+        self.category_ids = tuple(range(1, len(config.VOC_CLASSES) + 1))
+        # Explicit augmentation overrides the train/validation defaults.
+        self.augmentation = (config.TRAIN_AUGMENTATION if split == "train" else config.VAL_AUGMENTATION
+                             ) if augmentation is None else augmentation
+        self.transforms = get_transform(augmentation=self.augmentation)
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, index):
+        image_path, annotations, image_id = self.samples[index]
+        with Image.open(image_path) as source:
+            image = source.convert("RGB")
+        # Difficult boxes must not become positives or ordinary background.
+        # Keep them separately so assignment can ignore points in these regions.
+        regular = [ann for ann in annotations if not ann["difficult"]]
+        difficult = [ann for ann in annotations if ann["difficult"]]
+        # boxes/ignore_boxes are XYWH tensors [N, 4]; reshape also handles N=0.
+        # original_size and image_id let evaluation map predictions back to GT.
+        target = {
+            "image_id": image_id, "original_size": (image.height, image.width),
+            "boxes": torch.tensor([ann["bbox"] for ann in regular], dtype=torch.float32).reshape(-1, 4),
+            "labels": torch.tensor([ann["category_id"] for ann in regular], dtype=torch.int64),
+            "ignore_boxes": torch.tensor([ann["bbox"] for ann in difficult], dtype=torch.float32).reshape(-1, 4),
+        }
+        # Spatial transforms update regular and ignored boxes together.
         return self.transforms(image, target)

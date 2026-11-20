@@ -94,14 +94,24 @@ def coco_labels_to_contiguous(labels):
     Foreground label k corresponds to classification logit channel k-1.
     COCO_CATEGORY_IDS[k-1] converts it back for COCO evaluation.
     """
+    return labels_to_contiguous(labels, COCO_CATEGORY_IDS)
+
+
+def labels_to_contiguous(labels, category_ids):
+    # Convert dataset IDs to consecutive foreground labels without changing shape.
+    # VOC IDs 1..20 stay unchanged; COCO IDs with gaps map to 1..80.
     if labels.dtype != torch.int64:
-        raise ValueError("COCO labels must have dtype torch.int64")
-    if ((labels < 1) | (labels > COCO_CATEGORY_IDS[-1])).any():
-        raise ValueError("labels contain an invalid COCO category ID")
-    lookup = labels.new_full((COCO_CATEGORY_IDS[-1] + 1,), -1)
-    category_ids = labels.new_tensor(COCO_CATEGORY_IDS)
-    lookup[category_ids] = torch.arange(1, 81, device=labels.device)
-    mapped = lookup[labels]
-    if (mapped < 1).any():
-        raise ValueError("labels contain an invalid COCO category ID")
-    return mapped
+        raise ValueError("labels must have dtype torch.int64")
+    category_ids = tuple(category_ids)
+    if not category_ids or category_ids != tuple(sorted(set(category_ids))) or min(category_ids) < 1:
+        raise ValueError("category_ids must be sorted, unique positive integers")
+    ids = labels.new_tensor(category_ids)
+    # searchsorted returns each label's position in the sorted category table.
+    indices = torch.searchsorted(ids, labels)
+    # An insertion position does not guarantee membership; verify the actual ID.
+    # Clamp only for safe indexing when a label is larger than the last category.
+    valid = (indices < len(ids)) & (ids[indices.clamp(max=len(ids) - 1)] == labels)
+    if not valid.all():
+        raise ValueError("labels contain an invalid category ID")
+    # Reserve label 0 for background; index 0 therefore becomes foreground 1.
+    return indices + 1

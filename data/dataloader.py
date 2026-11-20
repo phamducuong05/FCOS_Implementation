@@ -26,8 +26,8 @@ def build_dataloader(dataset, batch_size=None, num_workers=None, pin_memory=None
     Use TRAIN_DROP_LAST=False to include every image before the next shuffle.
     """
     split = getattr(dataset, "split", None)
-    if split not in ("train", "val"):
-        raise ValueError("dataset.split must be 'train' or 'val'")
+    if split not in ("train", "val", "test"):
+        raise ValueError("dataset.split must be 'train', 'val' or 'test'")
 
     is_train = split == "train"
     if resumable and not is_train:

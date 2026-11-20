@@ -1,6 +1,7 @@
 """Combine the ResNet-50 backbone, feature pyramid and FCOS prediction head."""
 
 from torch import nn
+import config
 
 from .fpn import FPN
 from .head import FCOSHead
@@ -22,7 +23,7 @@ class FCOS(nn.Module):
     head start with new weights. All parameters remain trainable by default.
     """
 
-    def __init__(self, num_classes=80, pretrained_backbone=False,
+    def __init__(self, num_classes=None, pretrained_backbone=False,
                  prior_probability=0.01, progress=True):
         super().__init__()
 
@@ -32,7 +33,7 @@ class FCOS(nn.Module):
         self.fpn = FPN()
         self.head = FCOSHead(
             in_channels=self.fpn.out_channels,
-            num_classes=num_classes,
+            num_classes=config.NUM_CLASSES if num_classes is None else num_classes,
             prior_probability=prior_probability,
         )
 

@@ -213,7 +213,7 @@ class EvaluateTests(unittest.TestCase):
     def test_report_without_step_and_silent_evaluation_return_same_results(self):
         model = KnownPredictionModel()
         first = evaluate(model, self.loader, self.metrics, postprocessor=self.postprocessor)
-        self.assertIn("Eval - COCO validation", self.output.getvalue())
+        self.assertIn("Eval - detection validation (COCO-style AP)", self.output.getvalue())
         self.assertNotIn("@ iter", self.output.getvalue())
         self.output.seek(0)
         self.output.truncate(0)

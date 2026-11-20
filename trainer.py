@@ -13,7 +13,7 @@ from data.sampler import ResumableBatchSampler
 from evaluate import evaluate
 from loss import FCOSLoss
 from target_assignments import TargetAssigner
-from training_monitor import TrainingHistory
+from training_monitor import EarlyStopping, TrainingHistory
 from utils import batch_images
 
 
@@ -90,8 +90,11 @@ class Trainer:
         self.best_map = None
         self.validation_pending = False
         self.validation_history = []
+        self.early_stopping = EarlyStopping(config.EARLY_STOPPING_PATIENCE,
+                                            config.EARLY_STOPPING_MIN_DELTA)
         self.history = TrainingHistory()
         self._history_prepared = False
+        self.stop_reason = None
         self._train_iterator = None
         self._last_learning_rates = []
         self._iteration_seconds = []
@@ -174,7 +177,8 @@ class Trainer:
             save_checkpoint(self.model, self.optimizer, directory / "last_checkpoint.pth",
                             scheduler=self.scheduler, global_step=self.global_step,
                             best_map=self.best_map, validation_pending=self.validation_pending,
-                            sampler=self.batch_sampler, scaler=self.scaler)
+                            sampler=self.batch_sampler, scaler=self.scaler,
+                            early_stopping=self.early_stopping)
             print(f"Saved checkpoint | iter={self.global_step}"
                   f" | validation_pending={self.validation_pending}"
                   f" | {directory / 'last_checkpoint.pth'}", flush=True)
@@ -233,6 +237,11 @@ class Trainer:
         self.history.append("validation", self.global_step,
                             metrics={name: (float(results[name]) if math.isfinite(float(results[name])) else None)
                                      for name in ("map", "map_50", "map_75") if name in results})
+        self.early_stopping.update(score)
+        if self.early_stopping.patience > 0:
+            print(f"Early stopping | iter={self.global_step}"
+                  f" | checks_without_improvement={self.early_stopping.bad_validations}"
+                  f"/{self.early_stopping.patience}", flush=True)
         self.validation_pending = False
 
     def resume(self, path):
@@ -245,10 +254,15 @@ class Trainer:
         unfinished batch. An old checkpoint without sampling state requires a
         conventional loader; its previous data position cannot be recovered.
         """
+        self.early_stopping = EarlyStopping(config.EARLY_STOPPING_PATIENCE,
+                                            config.EARLY_STOPPING_MIN_DELTA)
         progress = load_checkpoint(self.model, self.optimizer, path, scheduler=self.scheduler,
-                                   sampler=self.batch_sampler, scaler=self.scaler)
+                                   sampler=self.batch_sampler, scaler=self.scaler,
+                                   early_stopping=self.early_stopping)
         self.global_step = progress["global_step"]
         self.best_map = progress["best_map"]
+        if self.early_stopping.best_score is None:
+            self.early_stopping.best_score = self.best_map
         self.validation_pending = progress["validation_pending"]
         # Timing is an in-memory diagnostic, not checkpoint training state.
         self._iteration_seconds = []
@@ -258,6 +272,7 @@ class Trainer:
         self.validation_history = []
         self.history = TrainingHistory()
         self._history_prepared = False
+        self.stop_reason = None
         return progress
 
     def train(self, max_iterations=None, *, val_loader=None, metrics=None, postprocessor=None):
@@ -270,7 +285,7 @@ class Trainer:
 
         Save last_checkpoint before long validation and again afterwards. A
         checkpoint marked validation_pending retries validation on resume before
-        another update. final_weights is written only after successful completion.
+        another update. final_weights is written at the target or on early stopping.
         CHECKPOINT_DIR=None disables checkpoint/weight writes. The returned dict keeps the
         four loss keys; an already-reached target returns {} without extra updates.
         Detailed validation results are retained in self.validation_history.
@@ -300,13 +315,14 @@ class Trainer:
             self.history = TrainingHistory(path)
             self.history.prepare(self.global_step, self.validation_pending)
             self._history_prepared = True
+        self.stop_reason = None
         if self.validation_pending:
             self._validate(val_loader, metrics, postprocessor, directory)
             self._save_checkpoint(directory)
 
         totals = dict.fromkeys(("classification", "regression", "centerness", "total"), 0.)
         updates = 0
-        while self.global_step < max_iterations:
+        while self.global_step < max_iterations and not self.early_stopping.should_stop:
             measure = (config.TRAIN_TIMING_FILE is not None and self.global_step < 50
                        and len(self._iteration_seconds) == self.global_step)
             if measure:
@@ -354,9 +370,17 @@ class Trainer:
             # Capture the last update even if the stop falls between log steps.
             self.history.append("train", self.global_step, losses=losses,
                                 learning_rates=self._last_learning_rates)
+        if self.early_stopping.should_stop:
+            self.stop_reason = "early_stopping"
+            print(f"Stopped early | iter={self.global_step}"
+                  f" | no mAP improvement > {self.early_stopping.min_delta:g}"
+                  f" for {self.early_stopping.bad_validations} validation checks"
+                  f" | best_mAP={self.best_map}", flush=True)
+        else:
+            self.stop_reason = "max_iterations"
         if directory is not None:
             save_weights(self.model, directory / "final_weights.pth")
-            print(f"Saved final weights | iter={self.global_step}"
+            print(f"Saved final weights | iter={self.global_step} | reason={self.stop_reason}"
                   f" | {directory / 'final_weights.pth'}", flush=True)
         summary = {name: value / updates for name, value in totals.items()} if updates else {}
         if updates and config.TRAIN_LOG_INTERVAL > 0:

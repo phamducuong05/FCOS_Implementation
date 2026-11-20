@@ -73,6 +73,9 @@ LR_GAMMA = 0.1
 # Full validation is independent of checkpoint frequency. It also runs at the
 # final iteration when a validation loader/metrics are supplied. 0: final only.
 VALIDATION_INTERVAL = 1000
+# Count validation checks, not training iterations. 0 disables early stopping.
+EARLY_STOPPING_PATIENCE = 5
+EARLY_STOPPING_MIN_DELTA = 0.001
 # 0 disables periodic saves; validation/final boundaries still save checkpoints.
 CHECKPOINT_INTERVAL = 1000
 # Relative to the run directory (normally /kaggle/working on Kaggle).

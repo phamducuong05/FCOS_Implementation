@@ -78,7 +78,7 @@ def _validate_progress(global_step, best_map, validation_pending=False):
 
 def save_checkpoint(model, optimizer, path, *, scheduler=None,
                     global_step, best_map=None, validation_pending=False, sampler=None,
-                    scaler=None):
+                    scaler=None, early_stopping=None):
     """Save a resume checkpoint AFTER an optimizer/scheduler update.
 
     global_step counts COMPLETED optimizer updates. Save after scheduler.step(),
@@ -109,11 +109,13 @@ def save_checkpoint(model, optimizer, path, *, scheduler=None,
         "progress": progress,
         "data_state": sampler.state_dict() if sampler is not None else None,
         "scaler_state_dict": scaler.state_dict() if scaler is not None and scaler.is_enabled() else None,
+        "early_stopping_state_dict": early_stopping.state_dict() if early_stopping is not None else None,
     }
     return _atomic_save(payload, path)
 
 
-def load_checkpoint(model, optimizer, path, *, scheduler=None, sampler=None, scaler=None):
+def load_checkpoint(model, optimizer, path, *, scheduler=None, sampler=None, scaler=None,
+                    early_stopping=None):
     """Restore a resume checkpoint and return iteration progress.
 
     Move model to its training device BEFORE creating optimizer and scheduler.
@@ -168,6 +170,11 @@ def load_checkpoint(model, optimizer, path, *, scheduler=None, sampler=None, sca
         # The sampler validates size, batch settings, order and cursor before
         # changing itself. Reject incompatible loaders before loading weights.
         sampler.load_state_dict(data_state)
+
+    # Old checkpoints start with a fresh patience counter.
+    stopping_state = checkpoint.get("early_stopping_state_dict")
+    if early_stopping is not None and stopping_state is not None:
+        early_stopping.load_state_dict(stopping_state)
 
     model.load_state_dict(checkpoint["model_state_dict"], strict=True)
     if scheduler is not None:

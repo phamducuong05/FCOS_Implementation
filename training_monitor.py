@@ -1,7 +1,54 @@
 import json
+import math
 import os
 import tempfile
 from pathlib import Path
+
+
+class EarlyStopping:
+    def __init__(self, patience=5, min_delta=0.001):
+        if isinstance(patience, bool) or not isinstance(patience, int) or patience < 0:
+            raise ValueError("EARLY_STOPPING_PATIENCE must be a nonnegative integer")
+        if isinstance(min_delta, bool) or not math.isfinite(min_delta) or min_delta < 0:
+            raise ValueError("EARLY_STOPPING_MIN_DELTA must be finite and nonnegative")
+        self.patience = patience
+        self.min_delta = float(min_delta)
+        self.best_score = None
+        self.bad_validations = 0
+
+    @property
+    def should_stop(self):
+        return self.patience > 0 and self.bad_validations >= self.patience
+
+    def update(self, score):
+        # Undefined COCO AP (-1) and invalid results do not consume patience.
+        if self.patience == 0 or not math.isfinite(score) or not 0 <= score <= 1:
+            return
+        if self.best_score is None or score > self.best_score + self.min_delta:
+            self.best_score = score
+            self.bad_validations = 0
+        else:
+            self.bad_validations += 1
+
+    def state_dict(self):
+        return {"best_score": self.best_score, "bad_validations": self.bad_validations,
+                "patience": self.patience, "min_delta": self.min_delta}
+
+    def load_state_dict(self, state):
+        # Restore progress; the current config controls patience/min_delta.
+        score = state["best_score"]
+        count = state["bad_validations"]
+        if score is not None and (not math.isfinite(score) or not 0 <= score <= 1):
+            raise ValueError("invalid early-stopping best_score")
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError("invalid early-stopping bad_validations")
+        self.best_score = score
+        self.bad_validations = count
+        if (state.get("patience") != self.patience
+                or state.get("min_delta") != self.min_delta):
+            # A changed stopping rule starts a fresh patience window.
+            self.best_score = None
+            self.bad_validations = 0
 
 
 class TrainingHistory:

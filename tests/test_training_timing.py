@@ -130,7 +130,8 @@ class TrainingTimingTests(unittest.TestCase):
             with patch("trainer.perf_counter", side_effect=AssertionError("timing repeated")):
                 resumed.train(max_iterations=100)
         self.assertEqual(self.report_path.read_bytes(), original_report)
-        self.assertEqual(self.output.getvalue(), "")
+        self.assertNotIn("Training timing", self.output.getvalue())
+        self.assertIn("Saved final weights | iter=100", self.output.getvalue())
 
     def test_resuming_same_trainer_discards_its_in_memory_timings(self):
         with patch.object(config, "CHECKPOINT_DIR", self.directory / "checkpoints"):

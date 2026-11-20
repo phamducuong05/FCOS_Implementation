@@ -172,6 +172,9 @@ class Trainer:
                             scheduler=self.scheduler, global_step=self.global_step,
                             best_map=self.best_map, validation_pending=self.validation_pending,
                             sampler=self.batch_sampler, scaler=self.scaler)
+            print(f"Saved checkpoint | iter={self.global_step}"
+                  f" | validation_pending={self.validation_pending}"
+                  f" | {directory / 'last_checkpoint.pth'}", flush=True)
 
     def _report_training_timing(self):
         """Write JSON and print the first 50 updates' table before evaluation."""
@@ -220,6 +223,8 @@ class Trainer:
         if math.isfinite(score) and 0 <= score <= 1 and (self.best_map is None or score > self.best_map):
             if directory is not None:
                 save_weights(self.model, directory / "best_weights.pth")
+                print(f"Saved best weights | iter={self.global_step} | mAP={score:.4f}"
+                      f" | {directory / 'best_weights.pth'}", flush=True)
             self.best_map = score
         self.validation_history.append({"global_step": self.global_step, "metrics": results})
         self.validation_pending = False
@@ -331,6 +336,8 @@ class Trainer:
 
         if directory is not None:
             save_weights(self.model, directory / "final_weights.pth")
+            print(f"Saved final weights | iter={self.global_step}"
+                  f" | {directory / 'final_weights.pth'}", flush=True)
         summary = {name: value / updates for name, value in totals.items()} if updates else {}
         if updates and config.TRAIN_LOG_INTERVAL > 0:
             self._print_training_log(summary, [group["lr"] for group in self.optimizer.param_groups], updates=updates)

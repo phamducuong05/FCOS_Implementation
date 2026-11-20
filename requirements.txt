@@ -19,6 +19,9 @@ pandas>=2.2,<4
 matplotlib>=3.9,<4
 ipython>=8,<10
 
+# Local browser interface for uploading images and displaying detections.
+gradio==6.1.0
+
 # Run notebooks locally; Kaggle already supplies its notebook interface.
 ipykernel>=6.29,<8
 jupyterlab>=4,<5

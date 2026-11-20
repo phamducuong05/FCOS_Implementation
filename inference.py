@@ -43,22 +43,23 @@ def draw_detections(image, detections):
     return annotated
 
 
+@torch.inference_mode()
+def predict_image(model, image, postprocessor, device):
+    # Evaluation uses only tensor conversion and the training RGB normalization.
+    image_tensor, _ = get_transform(augmentation=False)(image, None)
+    images, image_sizes = batch_images([image_tensor])
+    predictions, _ = model(images.to(device))
+    detections = postprocessor(predictions, image_sizes)[0]
+    return draw_detections(image, detections), detections
+
+
 def run_inference(weights_path, image_path, output_path, *, device=None, score_threshold=None):
     device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     with Image.open(image_path) as source:
         image = source.convert("RGB")
-
-    # Evaluation uses only tensor conversion and the training RGB normalization.
-    image_tensor, _ = get_transform(augmentation=False)(image, None)
-    images, image_sizes = batch_images([image_tensor])
     model = load_inference_model(weights_path, device)
     postprocessor = FCOSPostProcessor(score_threshold=score_threshold)
-
-    with torch.inference_mode():
-        predictions, _ = model(images.to(device))
-        detections = postprocessor(predictions, image_sizes)[0]
-
-    annotated = draw_detections(image, detections)
+    annotated, detections = predict_image(model, image, postprocessor, device)
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     annotated.save(output_path)

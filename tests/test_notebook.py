@@ -66,6 +66,7 @@ class KaggleNotebookTests(unittest.TestCase):
             settings.RESIZE_MAX_SIZE = 96
             settings.CHECKPOINT_DIR = root / "output" / "checkpoints"
             settings.TRAIN_TIMING_FILE = None
+            settings.TRAIN_HISTORY_FILE = root / "output" / "training_history.jsonl"
             settings.MAX_ITERATIONS = 1
             settings.TRAIN_LOG_INTERVAL = 0
             settings.TRAIN_BATCH_SIZE = settings.VAL_BATCH_SIZE = 2
@@ -77,7 +78,12 @@ class KaggleNotebookTests(unittest.TestCase):
                 DEVICE=torch.device("cpu"), OUTPUT_DIR=root / "output", display=lambda value: None,
             )
             import pandas as pd
+            import matplotlib
+            matplotlib.use("Agg", force=True)
+            import matplotlib.pyplot as plt
             namespace["pd"] = pd
+            namespace["plt"] = plt
+            namespace["LOSS_SMOOTHING_WINDOW"] = 5
             run_cell = next(cell for cell in self.notebook["cells"]
                             if "training-run" in cell.get("metadata", {}).get("tags", []))
             exec("".join(run_cell["source"]), namespace)
@@ -90,12 +96,16 @@ class KaggleNotebookTests(unittest.TestCase):
             self.assertEqual(payload["data_state"]["next_batch"], 1)
             for name in ("best_weights.pth", "final_weights.pth"):
                 self.assertTrue((settings.CHECKPOINT_DIR / name).is_file())
+            self.assertTrue((root / "output" / "loss_curves.png").is_file())
+            self.assertTrue(settings.TRAIN_HISTORY_FILE.is_file())
             del trainer
             settings.MAX_ITERATIONS = 2
             namespace["RESUME_CHECKPOINT"] = saved
             exec("".join(run_cell["source"]), namespace)
             self.assertEqual(namespace["trainer"].global_step, 2)
             self.assertEqual(namespace["trainer"].batch_sampler.state_dict()["next_batch"], 2)
+            history = [json.loads(line) for line in settings.TRAIN_HISTORY_FILE.read_text().splitlines()]
+            self.assertEqual([row["global_step"] for row in history if row["event"] == "train"], [1, 2])
             namespace.update(RUN_EVALUATION=True, EVALUATION_SPLIT="test",
                              EVALUATION_WEIGHTS=settings.CHECKPOINT_DIR / "best_weights.pth")
             evaluation_cell = next(cell for cell in self.notebook["cells"]
@@ -132,6 +142,7 @@ class KaggleNotebookTests(unittest.TestCase):
                     settings.TRAIN_LOG_INTERVAL = 0
                     settings.CHECKPOINT_DIR = root / "output" / "checkpoints"
                     settings.TRAIN_TIMING_FILE = None
+                    settings.TRAIN_HISTORY_FILE = root / "output" / "training_history.jsonl"
                     namespace.update(VOC_ROOT_OVERRIDE=root, RUN_TRAINING=True,
                                      PRETRAINED_BACKBONE=False, RUN_EVALUATION=True,
                                      EVALUATION_SPLIT="test", OUTPUT_DIR=root / "output")

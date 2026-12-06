@@ -64,6 +64,9 @@ class KaggleNotebookTests(unittest.TestCase):
             settings.VOC_VAL_FRACTION = .25
             settings.RESIZE_SIZES = (64,)
             settings.RESIZE_MAX_SIZE = 96
+            settings.VAL_RESIZE_SIZE = 64
+            settings.VAL_RESIZE_MAX_SIZE = 96
+            settings.GRAD_ACCUM_STEPS = 1
             settings.CHECKPOINT_DIR = root / "output" / "checkpoints"
             settings.TRAIN_TIMING_FILE = None
             settings.TRAIN_HISTORY_FILE = root / "output" / "training_history.jsonl"
@@ -138,6 +141,9 @@ class KaggleNotebookTests(unittest.TestCase):
                     settings.TRAIN_AUGMENTATION = False
                     settings.RESIZE_SIZES = (64,)
                     settings.RESIZE_MAX_SIZE = 96
+                    settings.VAL_RESIZE_SIZE = 64
+                    settings.VAL_RESIZE_MAX_SIZE = 96
+                    settings.GRAD_ACCUM_STEPS = 1
                     settings.MAX_ITERATIONS = 2
                     settings.TRAIN_LOG_INTERVAL = 0
                     settings.CHECKPOINT_DIR = root / "output" / "checkpoints"

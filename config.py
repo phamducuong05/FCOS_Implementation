@@ -96,7 +96,7 @@ CHECKPOINT_DIR = Path("checkpoints")
 # Loss and assignment defaults used when the trainer builds these objects.
 FOCAL_ALPHA = 0.25
 FOCAL_GAMMA = 2.0
-CENTER_SAMPLING_RADIUS = 0.0
+CENTER_SAMPLING_RADIUS = 1.5
 
 # Detection post-processing. Score threshold applies to sqrt(class * centerness).
 POST_SCORE_THRESHOLD = 0.05

@@ -49,8 +49,9 @@ def evaluate(model, val_loader, metrics, device=None, postprocessor=None, *,
       original_size: (height, width) before transforms and padding.
 
     Use augmentation=False for COCODataset. Post-processing can undo resize,
-    but cannot undo a random horizontal flip or crop. The current validation
-    transform only converts/normalizes images; it does not resize them.
+    but cannot undo a random horizontal flip or crop. Validation uses the
+    deterministic resize configured by VAL_RESIZE_SIZE, then tensor conversion
+    and normalization.
     drop_last must be False so the final incomplete batch is evaluated too.
 
     metrics is a COCOMetrics instance created with the corresponding ORIGINAL

@@ -103,11 +103,17 @@ class RandomResize:
 
     def __call__(self, image, target):
         width, height = image.size
-        short_side = self.sizes[torch.randint(len(self.sizes), ()).item()]
+        short_side = (
+            self.sizes[0] if len(self.sizes) == 1
+            else self.sizes[torch.randint(len(self.sizes), ()).item()]
+        )
         scale = min(short_side / min(width, height), self.max_size / max(width, height))
         new_width = max(1, round(width * scale))
         new_height = max(1, round(height * scale))
         image = image.resize((new_width, new_height), Image.Resampling.BILINEAR)
+
+        if target is None:
+            return image, None
 
         boxes = target["boxes"]
         scale_factors = boxes.new_tensor(
@@ -133,6 +139,10 @@ def get_transform(augmentation=False):
                 ),
                 RandomResize(sizes=config.RESIZE_SIZES, max_size=config.RESIZE_MAX_SIZE),
             ]
+        )
+    elif config.VAL_RESIZE_SIZE is not None:
+        transforms.append(
+            RandomResize(sizes=(config.VAL_RESIZE_SIZE,), max_size=config.VAL_RESIZE_MAX_SIZE)
         )
     transforms.append(ToTensor())
     transforms.append(Normalize(mean=config.IMAGE_MEAN, std=config.IMAGE_STD))

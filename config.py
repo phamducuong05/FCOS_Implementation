@@ -42,6 +42,9 @@ COLOR_JITTER_CONTRAST = 0.2
 COLOR_JITTER_SATURATION = 0.2
 RESIZE_SIZES = (640, 672, 704, 736, 768, 800)
 RESIZE_MAX_SIZE = 1333
+# Deterministic resize for validation, test, and inference (None keeps original size).
+VAL_RESIZE_SIZE = 800
+VAL_RESIZE_MAX_SIZE = 1333
 
 # Initial experiment budget, not a full COCO convergence recipe.
 # An iteration is one optimizer update; this target is absolute when resuming.

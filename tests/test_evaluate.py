@@ -17,6 +17,7 @@ from data.dataset import COCODataset
 from data.read_data import read_data
 from data.transforms import Compose, Normalize, RandomResize, ToTensor
 from evaluate import evaluate
+from inference import predict_image
 from metrics import COCOMetrics
 from models.fcos import FCOS
 from post_process import FCOSPostProcessor
@@ -237,6 +238,16 @@ class EvaluateTests(unittest.TestCase):
         self.assertTrue(trainer.model.training)
         self.assertTrue(all((directory / name).is_file() for name in
                             ("last_checkpoint.pth", "best_weights.pth", "final_weights.pth")))
+
+    def test_predict_image_rescales_detections_back_to_original_size(self):
+        image = Image.new("RGB", (24, 16), "white")
+        with patch.multiple(config, VAL_RESIZE_SIZE=8, VAL_RESIZE_MAX_SIZE=32):
+            annotated, detections = predict_image(
+                KnownPredictionModel().eval(), image, self.postprocessor, torch.device("cpu")
+            )
+        self.assertEqual(annotated.size, (24, 16))
+        # Resized (8, 12) prediction [0, 0, 8, 8] rescales by 2x to [0, 0, 16, 16].
+        torch.testing.assert_close(detections["boxes"], torch.tensor([[0., 0., 16., 16.]]))
 
 
 if __name__ == "__main__":

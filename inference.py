@@ -45,11 +45,12 @@ def draw_detections(image, detections):
 
 @torch.inference_mode()
 def predict_image(model, image, postprocessor, device):
-    # Evaluation uses only tensor conversion and the training RGB normalization.
+    # Evaluation uses deterministic resize (when configured), tensor conversion and normalization.
+    original_size = (image.height, image.width)
     image_tensor, _ = get_transform(augmentation=False)(image, None)
     images, image_sizes = batch_images([image_tensor])
     predictions, _ = model(images.to(device))
-    detections = postprocessor(predictions, image_sizes)[0]
+    detections = postprocessor(predictions, image_sizes, original_sizes=[original_size])[0]
     return draw_detections(image, detections), detections
 
 

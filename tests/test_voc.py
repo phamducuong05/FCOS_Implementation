@@ -51,7 +51,8 @@ class VOCTests(unittest.TestCase):
         self.mount = Path(temporary.name)
         self.root = make_voc_fixture(self.mount)
         settings = patch.multiple(config, VOC_VAL_FRACTION=.25, VOC_SPLIT_SEED=42,
-                                  TRAIN_AUGMENTATION=False, VAL_AUGMENTATION=False)
+                                  TRAIN_AUGMENTATION=False, VAL_AUGMENTATION=False,
+                                  VAL_RESIZE_SIZE=None)
         settings.start()
         self.addCleanup(settings.stop)
 
@@ -155,6 +156,15 @@ class VOCTests(unittest.TestCase):
     def test_default_fcos_has_twenty_class_outputs(self):
         model = FCOS()
         self.assertEqual(model.head.cls_logits.out_channels, 20)
+
+    def test_validation_dataset_resizes_deterministically_while_preserving_original_size(self):
+        with patch.multiple(config, VAL_RESIZE_SIZE=128, VAL_RESIZE_MAX_SIZE=192):
+            dataset = VOCDataset(self.root, "val", augmentation=False)
+            image, target = dataset[0]
+        self.assertEqual(tuple(image.shape), (3, 128, 192))
+        self.assertEqual(target["original_size"], (64, 96))
+        self.assertEqual(target["boxes"].tolist(), [[0., 0., 64., 64.]])
+        self.assertEqual(target["ignore_boxes"].tolist(), [[128., 64., 64., 64.]])
 
 
 if __name__ == "__main__":

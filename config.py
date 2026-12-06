@@ -65,10 +65,14 @@ TRAIN_HISTORY_FILE = Path("training_history.jsonl")
 # Independent of loss logging; None disables both timing and its JSON report.
 TRAIN_TIMING_FILE = Path("training_timing.json")
 
-# Optional iteration-based scheduler. Step AFTER every optimizer update.
-LR_SCHEDULER = None
+# Optional iteration-based scheduler ("cosine", "step", or None).
+# Step AFTER every optimizer update.
+LR_SCHEDULER = "cosine"
 LR_STEP_SIZE = 5000
 LR_GAMMA = 0.1
+# CosineAnnealingLR settings. LR_COSINE_T_MAX=None uses MAX_ITERATIONS.
+LR_COSINE_T_MAX = None
+LR_ETA_MIN = 0.0
 
 # Full validation is independent of checkpoint frequency. It also runs at the
 # final iteration when a validation loader/metrics are supplied. 0: final only.

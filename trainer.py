@@ -34,18 +34,35 @@ def build_optimizer(model):
 
 
 def build_scheduler(optimizer):
-    """Return an iteration-based StepLR, or None for a fixed learning rate."""
+    """Return an iteration-based scheduler ('step', 'cosine'), or None."""
     if config.LR_SCHEDULER is None:
         return None
-    if config.LR_SCHEDULER.lower() == "step":
-        if not isinstance(config.LR_STEP_SIZE, int) or config.LR_STEP_SIZE <= 0:
+    if not isinstance(config.LR_SCHEDULER, str):
+        raise ValueError("LR_SCHEDULER must be None, 'step', or 'cosine'")
+    name = config.LR_SCHEDULER.lower()
+    if name == "step":
+        if (isinstance(config.LR_STEP_SIZE, bool)
+                or not isinstance(config.LR_STEP_SIZE, int) or config.LR_STEP_SIZE <= 0):
             raise ValueError("LR_STEP_SIZE must be a positive number of iterations")
-        if not 0 < config.LR_GAMMA <= 1:
+        if isinstance(config.LR_GAMMA, bool) or not 0 < config.LR_GAMMA <= 1:
             raise ValueError("LR_GAMMA must be in (0, 1]")
         return torch.optim.lr_scheduler.StepLR(
             optimizer, step_size=config.LR_STEP_SIZE, gamma=config.LR_GAMMA,
         )
-    raise ValueError("LR_SCHEDULER must be None or 'step'")
+    if name == "cosine":
+        t_max = config.MAX_ITERATIONS if config.LR_COSINE_T_MAX is None else config.LR_COSINE_T_MAX
+        if isinstance(t_max, bool) or not isinstance(t_max, int) or t_max <= 0:
+            raise ValueError("LR_COSINE_T_MAX (or MAX_ITERATIONS) must be a positive integer")
+        eta_min = config.LR_ETA_MIN
+        if (isinstance(eta_min, bool) or not isinstance(eta_min, (int, float))
+                or not math.isfinite(eta_min) or eta_min < 0):
+            raise ValueError("LR_ETA_MIN must be a finite nonnegative number")
+        if any(eta_min > group["lr"] for group in optimizer.param_groups):
+            raise ValueError("LR_ETA_MIN must not exceed the optimizer learning rate")
+        return torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=t_max, eta_min=eta_min,
+        )
+    raise ValueError("LR_SCHEDULER must be None, 'step', or 'cosine'")
 
 
 class Trainer:
@@ -53,7 +70,7 @@ class Trainer:
 
     The loader yields normalized image lists and COCO targets; FCOS returns
     (predictions, FPN_features). Padding, assignment and loss stay outside FCOS.
-    Optimizer and optional StepLR are created once, AFTER moving the model.
+    Optimizer and optional scheduler are created once, AFTER moving the model.
     Scheduler steps after EVERY optimizer update, not after a data pass.
 
     train() optionally evaluates and selects best weights by results['map'].
@@ -138,7 +155,7 @@ class Trainer:
         total_loss = sum(losses.values())
         self.scaler.scale(total_loss).backward()
 
-        # Log the LR USED by this update, before StepLR changes the next LR.
+        # Log the LR USED by this update, before the scheduler changes the next LR.
         self._last_learning_rates = [group["lr"] for group in self.optimizer.param_groups]
         previous_scale = self.scaler.get_scale()
         self.scaler.step(self.optimizer)

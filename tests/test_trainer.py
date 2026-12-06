@@ -14,7 +14,7 @@ import config
 from data.dataloader import collate_fn
 from models.fcos import FCOS
 from checkpoint import load_weights
-from trainer import Trainer, build_optimizer
+from trainer import Trainer, build_optimizer, build_scheduler
 
 
 class ScalarModel(nn.Module):
@@ -355,6 +355,58 @@ class TrainerTests(unittest.TestCase):
             with self.subTest(arguments=arguments), self.assertRaisesRegex(ValueError, "supply both"):
                 trainer.train(max_iterations=1, **arguments)
         self.assertEqual(trainer.global_step, 0)
+
+    def test_default_config_enables_cosine_scheduler_with_max_iterations(self):
+        self.assertEqual(config.LR_SCHEDULER, "cosine")
+        trainer = self.make_scalar_trainer()
+        self.assertIsInstance(trainer.scheduler, torch.optim.lr_scheduler.CosineAnnealingLR)
+        expected_t_max = config.MAX_ITERATIONS if config.LR_COSINE_T_MAX is None else config.LR_COSINE_T_MAX
+        self.assertEqual(trainer.scheduler.T_max, expected_t_max)
+        self.assertEqual(trainer.scheduler.eta_min, config.LR_ETA_MIN)
+
+    def test_cosine_scheduler_decays_lr_smoothly_and_supports_resume(self):
+        directory = self.temporary_output()
+        with patch.multiple(config, CHECKPOINT_DIR=directory, CHECKPOINT_INTERVAL=2,
+                            OPTIMIZER="sgd", LEARNING_RATE=0.1, MOMENTUM=0.9,
+                            WEIGHT_DECAY=0.0, LR_SCHEDULER="cosine",
+                            LR_COSINE_T_MAX=4, LR_ETA_MIN=0.02):
+            trainer = self.make_scalar_trainer()
+            self.assertIsInstance(trainer.scheduler, torch.optim.lr_scheduler.CosineAnnealingLR)
+            trainer.train(max_iterations=2)
+            # At step 2 of T_max=4, cos(pi * 2 / 4) == 0 -> midpoint (0.1 + 0.02) / 2 = 0.06.
+            self.assertAlmostEqual(trainer.optimizer.param_groups[0]["lr"], 0.06, places=6)
+            saved = directory / "cosine_step_2.pth"
+            saved.write_bytes((directory / "last_checkpoint.pth").read_bytes())
+
+            trainer.train(max_iterations=4)
+            self.assertAlmostEqual(trainer.optimizer.param_groups[0]["lr"], 0.02, places=6)
+            expected_weight = trainer.model.weight.detach().clone()
+
+            resumed = self.make_scalar_trainer()
+            resumed.resume(saved)
+            self.assertAlmostEqual(resumed.optimizer.param_groups[0]["lr"], 0.06, places=6)
+            resumed.train(max_iterations=4)
+            self.assertEqual(resumed.scheduler.last_epoch, 4)
+            self.assertAlmostEqual(resumed.optimizer.param_groups[0]["lr"], 0.02, places=6)
+            torch.testing.assert_close(resumed.model.weight, expected_weight, rtol=0, atol=0)
+
+    def test_invalid_scheduler_configs_are_rejected(self):
+        optimizer = torch.optim.SGD(ScalarModel().parameters(), lr=0.01)
+        cases = (
+            {"LR_SCHEDULER": "unknown"},
+            {"LR_SCHEDULER": 123},
+            {"LR_SCHEDULER": "step", "LR_STEP_SIZE": True},
+            {"LR_SCHEDULER": "cosine", "LR_COSINE_T_MAX": 0},
+            {"LR_SCHEDULER": "cosine", "LR_COSINE_T_MAX": True},
+            {"LR_SCHEDULER": "cosine", "LR_COSINE_T_MAX": None, "MAX_ITERATIONS": 0},
+            {"LR_SCHEDULER": "cosine", "LR_ETA_MIN": -1e-4},
+            {"LR_SCHEDULER": "cosine", "LR_ETA_MIN": float("nan")},
+            {"LR_SCHEDULER": "cosine", "LR_ETA_MIN": 0.02},
+        )
+        for overrides in cases:
+            with self.subTest(overrides=overrides), patch.multiple(config, **overrides):
+                with self.assertRaises(ValueError):
+                    build_scheduler(optimizer)
 
 
 if __name__ == "__main__":

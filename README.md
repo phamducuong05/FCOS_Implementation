@@ -70,8 +70,14 @@ To **resume** in a new Kaggle session, attach the previous checkpoint through **
 
 ## Run the image detection app
 
-1. Download a weight file from your Kaggle output. By default, [app.py](app.py) loads `checkpoints/last_checkpoint.pth`, so place the checkpoint there. To use `best_weights.pth`, place it in `checkpoints/` and change the `WEIGHTS_PATH` constant near the top of `app.py` to that filename. The app accepts both resume checkpoints and plain weight files.
+A [FCOS weight file trained for 15,000 iterations on Kaggle](https://drive.google.com/drive/u/0/folders/1Ijjab6SuW5mRrE8s0W9TUbvGhAYbBG1y) is available for this Pascal VOC 2007 + 2012 model.
+
+1. Download the `.pth` weight file from the linked folder or use one from your own Kaggle output. Place it in `checkpoints/`. By default, [app.py](app.py) loads `checkpoints/last_checkpoint.pth`; if your file has a different name, change the `WEIGHTS_PATH` constant near the top of `app.py` to match. The app accepts both resume checkpoints and plain weight files.
 2. On Windows, double-click [run_app.bat](run_app.bat). If you created the environment with uv, the launcher uses the repository's `.venv`. With Conda, open Anaconda Prompt, run `conda activate fcos`, then run `python app.py`. On Linux/macOS, activate the environment and run `python app.py`.
-3. The app opens in your local browser. Upload an image, adjust the score threshold if needed, and click **Nhận diện**. The result shows predicted boxes, VOC class names, and scores, with the number of boxes below the image. The [Gradio Image component](https://www.gradio.app/docs/gradio/image) handles image upload and display.
+3. The app opens in your local browser. Upload an image, adjust the score threshold if needed, and click the orange detection button. The result shows predicted boxes, VOC class names, and scores, with the number of boxes below the image. The [Gradio Image component](https://www.gradio.app/docs/gradio/image) handles image upload and display.
+
+The screenshot below shows the interface after running `python app.py` and detecting a cat:
+
+![FCOS image detection app showing an uploaded cat image and its predicted bounding box](docs/images/app_interface.png)
 
 The app uses CUDA when a GPU is available and otherwise runs on CPU. `.pth` files placed in `checkpoints/` are excluded from Git.

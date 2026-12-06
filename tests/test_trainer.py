@@ -60,7 +60,7 @@ class TrainerTests(unittest.TestCase):
         self.addCleanup(capture.__exit__, None, None, None)
         settings = patch.multiple(config, CHECKPOINT_DIR=None, TRAIN_LOG_INTERVAL=0,
                                   CHECKPOINT_INTERVAL=1000, VALIDATION_INTERVAL=5000,
-                                  LR_WARMUP_ITERATIONS=0)
+                                  GRAD_ACCUM_STEPS=1, LR_WARMUP_ITERATIONS=0)
         settings.start()
         self.addCleanup(settings.stop)
 
@@ -433,7 +433,41 @@ class TrainerTests(unittest.TestCase):
             step_trainer.train(max_iterations=4)
             self.assertAlmostEqual(step_trainer.optimizer.param_groups[0]["lr"], 0.05, places=6)
 
-    def test_invalid_scheduler_configs_are_rejected(self):
+    def test_gradient_accumulation_matches_larger_batch_update(self):
+        class ScaledInputModel(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.weight = nn.Parameter(torch.tensor(2.0))
+
+            def forward(self, images):
+                # Mean over batch samples so batch-4 loss equals average of 4 batch-1 losses.
+                return (self.weight * images[:, 0, 0, 0]).square().mean(), {}
+
+        class IdentityLoss(nn.Module):
+            def forward(self, prediction, assigned):
+                return {"classification": prediction, "regression": prediction * 0, "centerness": prediction * 0}
+
+        values = [1.0, 2.0, 3.0, 4.0]
+        micro_batches = [([torch.full((3, 4, 4), value)], [{}]) for value in values]
+        full_batch = [([torch.full((3, 4, 4), value) for value in values], [{} for _ in values])]
+
+        with patch.multiple(config, OPTIMIZER="sgd", LEARNING_RATE=0.01, MOMENTUM=0.0,
+                            WEIGHT_DECAY=0.0, LR_SCHEDULER=None, GRAD_ACCUM_STEPS=4):
+            accum_trainer = Trainer(ScaledInputModel(), micro_batches, device="cpu",
+                                    criterion=IdentityLoss(), assigner=empty_assignment)
+            accum_summary = accum_trainer.train(max_iterations=1)
+
+        with patch.multiple(config, OPTIMIZER="sgd", LEARNING_RATE=0.01, MOMENTUM=0.0,
+                            WEIGHT_DECAY=0.0, LR_SCHEDULER=None, GRAD_ACCUM_STEPS=1):
+            full_trainer = Trainer(ScaledInputModel(), full_batch, device="cpu",
+                                   criterion=IdentityLoss(), assigner=empty_assignment)
+            full_summary = full_trainer.train(max_iterations=1)
+
+        torch.testing.assert_close(accum_trainer.model.weight, full_trainer.model.weight, rtol=1e-6, atol=1e-6)
+        self.assertAlmostEqual(accum_summary["total"], full_summary["total"], places=6)
+        self.assertEqual(accum_trainer.global_step, 1)
+
+    def test_invalid_scheduler_and_accum_configs_are_rejected(self):
         optimizer = torch.optim.SGD(ScalarModel().parameters(), lr=0.01)
         cases = (
             {"LR_SCHEDULER": "unknown"},
@@ -455,6 +489,35 @@ class TrainerTests(unittest.TestCase):
             with self.subTest(overrides=overrides), patch.multiple(config, **overrides):
                 with self.assertRaises(ValueError):
                     build_scheduler(optimizer)
+
+        for bad_accum in (0, -2, 1.5, True):
+            with self.subTest(GRAD_ACCUM_STEPS=bad_accum), patch.object(config, "GRAD_ACCUM_STEPS", bad_accum):
+                with self.assertRaisesRegex(ValueError, "GRAD_ACCUM_STEPS"):
+                    self.make_scalar_trainer()
+
+
+class ConfigDefaultTests(unittest.TestCase):
+    def test_repository_training_defaults(self):
+        self.assertEqual(config.VAL_RESIZE_SIZE, 800)
+        self.assertEqual(config.VAL_RESIZE_MAX_SIZE, 1333)
+        self.assertEqual(config.GRAD_ACCUM_STEPS, 4)
+        self.assertTrue(config.FREEZE_BACKBONE_BN)
+        self.assertEqual(config.FREEZE_BACKBONE_STAGES, 2)
+        self.assertEqual(config.CENTER_SAMPLING_RADIUS, 1.5)
+        self.assertEqual(config.LR_SCHEDULER, "cosine")
+        self.assertEqual(config.LR_WARMUP_ITERATIONS, 500)
+        self.assertEqual(config.LR_WARMUP_FACTOR, 0.1)
+
+        trainer = Trainer(ScalarModel(), [([torch.zeros(3, 4, 4)], [{}])], device="cpu",
+                          criterion=ScalarLoss())
+        self.assertEqual(trainer.grad_accum_steps, 4)
+        self.assertEqual(trainer.assigner.center_sampling_radius, 1.5)
+        self.assertIsInstance(trainer.scheduler, torch.optim.lr_scheduler.SequentialLR)
+        self.assertAlmostEqual(
+            trainer.optimizer.param_groups[0]["lr"],
+            config.LEARNING_RATE * config.LR_WARMUP_FACTOR,
+            places=8,
+        )
 
 
 if __name__ == "__main__":

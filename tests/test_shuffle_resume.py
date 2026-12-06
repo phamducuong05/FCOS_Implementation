@@ -63,7 +63,7 @@ class ShuffleResumeTests(unittest.TestCase):
             TRAIN_SHUFFLE=True, TRAIN_DROP_LAST=False,
             OPTIMIZER="sgd", LEARNING_RATE=.001, MOMENTUM=.9,
             WEIGHT_DECAY=0., LR_SCHEDULER="step", LR_STEP_SIZE=2, LR_GAMMA=.5,
-            LR_WARMUP_ITERATIONS=0,
+            LR_WARMUP_ITERATIONS=0, GRAD_ACCUM_STEPS=1,
         )
         settings.start()
         self.addCleanup(settings.stop)
@@ -221,6 +221,37 @@ class ShuffleResumeTests(unittest.TestCase):
                             num_workers=2, in_order=False, collate_fn=collate_fn)
         with self.assertRaisesRegex(ValueError, "in_order"):
             Trainer(RecordingModel(), loader, device="cpu", criterion=SquaredLoss())
+
+    def test_gradient_accumulation_crosses_pass_boundary_resumes_and_rolls_back(self):
+        with patch.object(config, "GRAD_ACCUM_STEPS", 4):
+            trainer = self.make_trainer()
+            self.initialize_order(trainer)
+            # Dataset has 8 samples with batch_size=3 -> 3 batches per pass.
+            # 1 iteration with GRAD_ACCUM_STEPS=4 consumes all 3 batches of pass 1
+            # plus batch 0 of pass 2.
+            trainer.train(max_iterations=1)
+            self.assertEqual(trainer.model.seen[:3], [[5, 0, 7], [2, 6, 1], [4, 3]])
+            self.assertEqual(len(trainer.model.seen), 4)
+            self.assertEqual(trainer.train_loader.batch_sampler.state_dict()["next_batch"], 1)
+            saved = self.directory / "accum_step_1.pth"
+            saved.write_bytes((self.directory / "last_checkpoint.pth").read_bytes())
+
+            # A failed optimizer update must roll back the sampler cursor cleanly.
+            before_state = trainer.train_loader.batch_sampler.state_dict()
+            with patch.object(trainer.optimizer, "step", side_effect=RuntimeError("accum boom")):
+                with self.assertRaisesRegex(RuntimeError, "accum boom"):
+                    trainer.train(max_iterations=2)
+            after_state = trainer.train_loader.batch_sampler.state_dict()
+            self.assertEqual(after_state["next_batch"], before_state["next_batch"])
+            torch.testing.assert_close(after_state["order"], before_state["order"])
+
+            # Resuming continues cleanly from batch 1 of pass 2.
+            resumed = self.make_trainer()
+            resumed.resume(saved)
+            self.assertEqual(resumed.train_loader.batch_sampler.state_dict()["next_batch"], 1)
+            resumed.train(max_iterations=2)
+            self.assertEqual(resumed.global_step, 2)
+            self.assertEqual(len(resumed.model.seen), 4)
 
 
 if __name__ == "__main__":

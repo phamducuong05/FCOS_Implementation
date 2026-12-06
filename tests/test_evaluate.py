@@ -227,7 +227,8 @@ class EvaluateTests(unittest.TestCase):
         directory = self.root / "checkpoints"
         with patch.multiple(config, CHECKPOINT_DIR=directory, MAX_ITERATIONS=2,
                             CHECKPOINT_INTERVAL=1, VALIDATION_INTERVAL=1,
-                            TRAIN_LOG_INTERVAL=0, LR_SCHEDULER=None):
+                            TRAIN_LOG_INTERVAL=0, LR_SCHEDULER=None,
+                            GRAD_ACCUM_STEPS=1):
             trainer = Trainer(KnownPredictionModel(), self.loader, device="cpu")
             summary = trainer.train(val_loader=self.loader, metrics=self.metrics,
                                     postprocessor=self.postprocessor)

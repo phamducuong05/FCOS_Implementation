@@ -124,6 +124,11 @@ class Trainer:
         )
         self.optimizer = build_optimizer(self.model)
         self.scheduler = build_scheduler(self.optimizer)
+        if (isinstance(config.GRAD_ACCUM_STEPS, bool)
+                or not isinstance(config.GRAD_ACCUM_STEPS, int)
+                or config.GRAD_ACCUM_STEPS <= 0):
+            raise ValueError("GRAD_ACCUM_STEPS must be a positive integer")
+        self.grad_accum_steps = config.GRAD_ACCUM_STEPS
         self.amp_enabled = config.AMP_ENABLED and self.device.type == "cuda"
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.amp_enabled)
         self.global_step = 0
@@ -154,39 +159,51 @@ class Trainer:
                 raise ValueError("train_loader produced no batches; it must be nonempty and re-iterable") from None
 
     def train_one_step(self):
-        """Attempt one update; return detached losses, or None on AMP overflow.
+        """Attempt one update across grad_accum_steps micro-batches; return mean losses or None.
 
-        An overflow consumes the batch and lowers the scale, but leaves model
-        parameters, global_step and scheduler unchanged. train() then tries the
-        next batch. No checkpoint is written in the middle of this attempt.
+        An AMP overflow consumes the micro-batches and lowers the scale, but leaves
+        model parameters, global_step and scheduler unchanged. train() then tries
+        the next update. No checkpoint is written in the middle of this attempt.
         """
         self.model.train()
         self.criterion.train()
-        images, targets = self._next_batch()
-        images, image_sizes = batch_images(images)
-        images = images.to(self.device)
         self.optimizer.zero_grad(set_to_none=True)
-        # Autocast selects FP16 for suitable operations (such as convolutions).
-        # Keep master weights FP32; do not call model.half() or images.half().
-        with torch.autocast(device_type=self.device.type, dtype=torch.float16,
-                            enabled=self.amp_enabled):
-            predictions, features = self.model(images)
-        # Existing loss helpers cast logits/distances to FP32. Assignment also
-        # runs outside autocast so geometric calculations retain their precision.
-        assigned = self.assigner(features, targets, image_sizes)
-        losses = self.criterion(predictions, assigned)
-        total_loss = sum(losses.values())
-        self.scaler.scale(total_loss).backward()
+        sampler_snapshot = self.batch_sampler.state_dict() if self.batch_sampler is not None else None
+        accumulated_losses = dict.fromkeys(("classification", "regression", "centerness", "total"), 0.0)
+        try:
+            for _ in range(self.grad_accum_steps):
+                images, targets = self._next_batch()
+                images, image_sizes = batch_images(images)
+                images = images.to(self.device)
+                # Autocast selects FP16 for suitable operations (such as convolutions).
+                # Keep master weights FP32; do not call model.half() or images.half().
+                with torch.autocast(device_type=self.device.type, dtype=torch.float16,
+                                    enabled=self.amp_enabled):
+                    predictions, features = self.model(images)
+                # Existing loss helpers cast logits/distances to FP32. Assignment also
+                # runs outside autocast so geometric calculations retain their precision.
+                assigned = self.assigner(features, targets, image_sizes)
+                losses = self.criterion(predictions, assigned)
+                total_loss = sum(losses.values())
+                self.scaler.scale(total_loss / self.grad_accum_steps).backward()
+                for name, value in losses.items():
+                    accumulated_losses[name] += value.detach().item()
+                accumulated_losses["total"] += total_loss.detach().item()
+                if self.batch_sampler is not None:
+                    # Advance each completed micro-batch so multi-step accumulation can
+                    # cross a pass boundary cleanly; exceptions roll back to sampler_snapshot.
+                    self.batch_sampler.mark_batch_complete()
 
-        # Log the LR USED by this update, before the scheduler changes the next LR.
-        self._last_learning_rates = [group["lr"] for group in self.optimizer.param_groups]
-        previous_scale = self.scaler.get_scale()
-        self.scaler.step(self.optimizer)
-        self.scaler.update()
-        if self.batch_sampler is not None:
-            # A completed backward/step attempt consumes this batch, including
-            # overflow skips. Exceptions above do not advance the saved cursor.
-            self.batch_sampler.mark_batch_complete()
+            # Log the LR USED by this update, before the scheduler changes the next LR.
+            self._last_learning_rates = [group["lr"] for group in self.optimizer.param_groups]
+            previous_scale = self.scaler.get_scale()
+            self.scaler.step(self.optimizer)
+            self.scaler.update()
+        except BaseException:
+            if sampler_snapshot is not None:
+                self.batch_sampler.load_state_dict(sampler_snapshot)
+                self._train_iterator = None
+            raise
         if self.scaler.get_scale() < previous_scale:
             # GradScaler skipped optimizer.step() because gradients were not
             # finite. Do not advance update-based scheduling, logs or checkpoints.
@@ -196,9 +213,7 @@ class Trainer:
         self.global_step += 1
         if self.scheduler is not None:
             self.scheduler.step()
-        values = {name: value.detach().item() for name, value in losses.items()}
-        values["total"] = total_loss.detach().item()
-        return values
+        return {name: value / self.grad_accum_steps for name, value in accumulated_losses.items()}
 
     def _print_training_log(self, losses, learning_rates, updates=None):
         """Print batch losses or a mean over updates in this train() call."""

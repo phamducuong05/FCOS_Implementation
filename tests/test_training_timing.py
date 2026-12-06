@@ -47,7 +47,7 @@ class TrainingTimingTests(unittest.TestCase):
         settings = patch.multiple(
             config, TRAIN_TIMING_FILE=self.report_path, CHECKPOINT_DIR=None,
             CHECKPOINT_INTERVAL=0, VALIDATION_INTERVAL=0, TRAIN_LOG_INTERVAL=0,
-            LR_SCHEDULER=None, OPTIMIZER="sgd", LEARNING_RATE=.001,
+            LR_SCHEDULER=None, OPTIMIZER="sgd", LEARNING_RATE=.001, GRAD_ACCUM_STEPS=1,
         )
         settings.start()
         self.addCleanup(settings.stop)

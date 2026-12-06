@@ -23,7 +23,7 @@ class TrainingMonitorTests(unittest.TestCase):
             config, CHECKPOINT_DIR=self.root / "checkpoints", TRAIN_HISTORY_FILE=self.root / "history.jsonl",
             TRAIN_TIMING_FILE=None, TRAIN_LOG_INTERVAL=2, VALIDATION_INTERVAL=1,
             CHECKPOINT_INTERVAL=2, LR_SCHEDULER=None, EARLY_STOPPING_PATIENCE=2,
-            EARLY_STOPPING_MIN_DELTA=.001,
+            EARLY_STOPPING_MIN_DELTA=.001, GRAD_ACCUM_STEPS=1,
         )
         settings.start()
         self.addCleanup(settings.stop)

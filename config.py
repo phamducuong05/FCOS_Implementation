@@ -49,6 +49,9 @@ VAL_RESIZE_MAX_SIZE = 1333
 # Initial experiment budget, not a full COCO convergence recipe.
 # An iteration is one optimizer update; this target is absolute when resuming.
 MAX_ITERATIONS = 10000
+# Accumulate gradients across N micro-batches before each optimizer update.
+# Effective batch size = TRAIN_BATCH_SIZE * GRAD_ACCUM_STEPS.
+GRAD_ACCUM_STEPS = 4
 # Backbone freezing for small-batch detection training.
 # FREEZE_BACKBONE_STAGES=2 freezes stem (conv1/bn1) and layer1 while fine-tuning layer2-4.
 FREEZE_BACKBONE_BN = True

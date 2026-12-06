@@ -53,12 +53,20 @@ class ResNet50(nn.Module):
     channels at strides 8, 16, 32. No normalization is applied here.
 
     Set pretrained=True to load torchvision's ImageNet V1 weights.
-    They are downloaded if absent from the torch cache. Loading weights
-    does not freeze parameters; all layers remain trainable.
+    They are downloaded if absent from the torch cache. Use freeze_bn=True to
+    keep all BatchNorm2d layers frozen in eval mode (important for small batch
+    sizes), and freeze_stages (0..5) to freeze early stages (2 freezes stem
+    conv1/bn1 and layer1 while fine-tuning layer2..layer4).
     """
 
-    def __init__(self, pretrained=False, progress=True):
+    def __init__(self, pretrained=False, progress=True, *, freeze_bn=False, freeze_stages=0):
         super().__init__()
+        if not isinstance(freeze_bn, bool):
+            raise ValueError("freeze_bn must be a boolean")
+        if isinstance(freeze_stages, bool) or not isinstance(freeze_stages, int) or not 0 <= freeze_stages <= 5:
+            raise ValueError("freeze_stages must be an integer in [0, 5]")
+        self.freeze_bn = freeze_bn
+        self.freeze_stages = freeze_stages
         self.in_channels = 64
 
         # Stem: reduce spatial resolution by a factor of four.
@@ -82,6 +90,42 @@ class ResNet50(nn.Module):
 
         if pretrained:
             self.load_pretrained(progress=progress)
+        self._freeze_parameters()
+        self._apply_eval_to_frozen()
+
+    def _frozen_stage_modules(self):
+        stages = (
+            (self.conv1, self.bn1),
+            (self.layer1,),
+            (self.layer2,),
+            (self.layer3,),
+            (self.layer4,),
+        )
+        return [module for stage in stages[:self.freeze_stages] for module in stage]
+
+    def _freeze_parameters(self):
+        for module in self._frozen_stage_modules():
+            for parameter in module.parameters():
+                parameter.requires_grad_(False)
+        if self.freeze_bn:
+            for module in self.modules():
+                if isinstance(module, nn.BatchNorm2d):
+                    for parameter in module.parameters():
+                        parameter.requires_grad_(False)
+
+    def _apply_eval_to_frozen(self):
+        for module in self._frozen_stage_modules():
+            module.eval()
+        if self.freeze_bn:
+            for module in self.modules():
+                if isinstance(module, nn.BatchNorm2d):
+                    module.eval()
+
+    def train(self, mode=True):
+        super().train(mode)
+        if mode:
+            self._apply_eval_to_frozen()
+        return self
 
     def _make_layer(self, out_channels, blocks, stride):
         downsample = None

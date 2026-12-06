@@ -20,16 +20,29 @@ class FCOS(nn.Module):
     Both train and eval modes return this same structure. Padding, target
     assignment, loss, box decoding and NMS are handled outside this module.
     pretrained_backbone loads ImageNet weights only into ResNet-50; FPN and
-    head start with new weights. All parameters remain trainable by default.
+    head start with new weights. Backbone BatchNorm and early stage freezing
+    default to config.FREEZE_BACKBONE_BN and config.FREEZE_BACKBONE_STAGES.
     """
 
     def __init__(self, num_classes=None, pretrained_backbone=False,
-                 prior_probability=0.01, progress=True):
+                 prior_probability=0.01, progress=True, *,
+                 freeze_backbone_bn=None, freeze_backbone_stages=None):
         super().__init__()
 
+        freeze_backbone_bn = (
+            config.FREEZE_BACKBONE_BN if freeze_backbone_bn is None else freeze_backbone_bn
+        )
+        freeze_backbone_stages = (
+            config.FREEZE_BACKBONE_STAGES if freeze_backbone_stages is None else freeze_backbone_stages
+        )
         # Register all three parts as child modules so parameters(), to(),
         # train(), eval() and state_dict() apply to the complete model.
-        self.backbone = ResNet50(pretrained=pretrained_backbone, progress=progress)
+        self.backbone = ResNet50(
+            pretrained=pretrained_backbone,
+            progress=progress,
+            freeze_bn=freeze_backbone_bn,
+            freeze_stages=freeze_backbone_stages,
+        )
         self.fpn = FPN()
         self.head = FCOSHead(
             in_channels=self.fpn.out_channels,

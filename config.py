@@ -49,6 +49,10 @@ VAL_RESIZE_MAX_SIZE = 1333
 # Initial experiment budget, not a full COCO convergence recipe.
 # An iteration is one optimizer update; this target is absolute when resuming.
 MAX_ITERATIONS = 10000
+# Backbone freezing for small-batch detection training.
+# FREEZE_BACKBONE_STAGES=2 freezes stem (conv1/bn1) and layer1 while fine-tuning layer2-4.
+FREEZE_BACKBONE_BN = True
+FREEZE_BACKBONE_STAGES = 2
 # CUDA mixed precision: FP16 convolutions with FP32 parameters and losses.
 # CPU runs stay in FP32. Set False to compare against full-precision training.
 AMP_ENABLED = True

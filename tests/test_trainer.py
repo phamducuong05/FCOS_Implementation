@@ -59,7 +59,8 @@ class TrainerTests(unittest.TestCase):
         capture.__enter__()
         self.addCleanup(capture.__exit__, None, None, None)
         settings = patch.multiple(config, CHECKPOINT_DIR=None, TRAIN_LOG_INTERVAL=0,
-                                  CHECKPOINT_INTERVAL=1000, VALIDATION_INTERVAL=5000)
+                                  CHECKPOINT_INTERVAL=1000, VALIDATION_INTERVAL=5000,
+                                  LR_WARMUP_ITERATIONS=0)
         settings.start()
         self.addCleanup(settings.stop)
 
@@ -356,20 +357,20 @@ class TrainerTests(unittest.TestCase):
                 trainer.train(max_iterations=1, **arguments)
         self.assertEqual(trainer.global_step, 0)
 
-    def test_default_config_enables_cosine_scheduler_with_max_iterations(self):
-        self.assertEqual(config.LR_SCHEDULER, "cosine")
-        trainer = self.make_scalar_trainer()
+    def test_cosine_scheduler_without_warmup_uses_max_iterations(self):
+        with patch.multiple(config, LR_SCHEDULER="cosine", LR_COSINE_T_MAX=None,
+                            LR_ETA_MIN=0.0, LR_WARMUP_ITERATIONS=0):
+            trainer = self.make_scalar_trainer()
         self.assertIsInstance(trainer.scheduler, torch.optim.lr_scheduler.CosineAnnealingLR)
-        expected_t_max = config.MAX_ITERATIONS if config.LR_COSINE_T_MAX is None else config.LR_COSINE_T_MAX
-        self.assertEqual(trainer.scheduler.T_max, expected_t_max)
-        self.assertEqual(trainer.scheduler.eta_min, config.LR_ETA_MIN)
+        self.assertEqual(trainer.scheduler.T_max, config.MAX_ITERATIONS)
+        self.assertEqual(trainer.scheduler.eta_min, 0.0)
 
     def test_cosine_scheduler_decays_lr_smoothly_and_supports_resume(self):
         directory = self.temporary_output()
         with patch.multiple(config, CHECKPOINT_DIR=directory, CHECKPOINT_INTERVAL=2,
                             OPTIMIZER="sgd", LEARNING_RATE=0.1, MOMENTUM=0.9,
                             WEIGHT_DECAY=0.0, LR_SCHEDULER="cosine",
-                            LR_COSINE_T_MAX=4, LR_ETA_MIN=0.02):
+                            LR_COSINE_T_MAX=4, LR_ETA_MIN=0.02, LR_WARMUP_ITERATIONS=0):
             trainer = self.make_scalar_trainer()
             self.assertIsInstance(trainer.scheduler, torch.optim.lr_scheduler.CosineAnnealingLR)
             trainer.train(max_iterations=2)
@@ -390,6 +391,48 @@ class TrainerTests(unittest.TestCase):
             self.assertAlmostEqual(resumed.optimizer.param_groups[0]["lr"], 0.02, places=6)
             torch.testing.assert_close(resumed.model.weight, expected_weight, rtol=0, atol=0)
 
+    def test_warmup_with_cosine_and_step_schedulers_and_resume(self):
+        directory = self.temporary_output()
+        with patch.multiple(config, CHECKPOINT_DIR=directory, CHECKPOINT_INTERVAL=1,
+                            OPTIMIZER="sgd", LEARNING_RATE=0.1, MOMENTUM=0.9,
+                            WEIGHT_DECAY=0.0, LR_SCHEDULER="cosine",
+                            LR_COSINE_T_MAX=8, LR_ETA_MIN=0.0,
+                            LR_WARMUP_ITERATIONS=4, LR_WARMUP_FACTOR=0.1):
+            trainer = self.make_scalar_trainer()
+            self.assertIsInstance(trainer.scheduler, torch.optim.lr_scheduler.SequentialLR)
+            self.assertAlmostEqual(trainer.optimizer.param_groups[0]["lr"], 0.01, places=6)
+            trainer.train(max_iterations=2)
+            # Linear ramp from 0.01 to 0.1 over 4 steps -> step 2 is midpoint 0.055.
+            self.assertAlmostEqual(trainer.optimizer.param_groups[0]["lr"], 0.055, places=6)
+            mid_warmup = directory / "mid_warmup.pth"
+            mid_warmup.write_bytes((directory / "last_checkpoint.pth").read_bytes())
+
+            trainer.train(max_iterations=4)
+            self.assertAlmostEqual(trainer.optimizer.param_groups[0]["lr"], 0.1, places=6)
+            trainer.train(max_iterations=6)
+            # Step 6 is midpoint of the 4-step cosine decay (4..8) -> 0.05.
+            self.assertAlmostEqual(trainer.optimizer.param_groups[0]["lr"], 0.05, places=6)
+            trainer.train(max_iterations=8)
+            self.assertAlmostEqual(trainer.optimizer.param_groups[0]["lr"], 0.0, places=6)
+            expected_weight = trainer.model.weight.detach().clone()
+
+            resumed = self.make_scalar_trainer()
+            resumed.resume(mid_warmup)
+            self.assertAlmostEqual(resumed.optimizer.param_groups[0]["lr"], 0.055, places=6)
+            resumed.train(max_iterations=8)
+            self.assertAlmostEqual(resumed.optimizer.param_groups[0]["lr"], 0.0, places=6)
+            torch.testing.assert_close(resumed.model.weight, expected_weight, rtol=0, atol=0)
+
+        with patch.multiple(config, OPTIMIZER="sgd", LEARNING_RATE=0.1, MOMENTUM=0.0,
+                            WEIGHT_DECAY=0.0, LR_SCHEDULER="step", LR_STEP_SIZE=2,
+                            LR_GAMMA=0.5, LR_WARMUP_ITERATIONS=2, LR_WARMUP_FACTOR=0.1):
+            step_trainer = self.make_scalar_trainer()
+            self.assertAlmostEqual(step_trainer.optimizer.param_groups[0]["lr"], 0.01, places=6)
+            step_trainer.train(max_iterations=2)
+            self.assertAlmostEqual(step_trainer.optimizer.param_groups[0]["lr"], 0.1, places=6)
+            step_trainer.train(max_iterations=4)
+            self.assertAlmostEqual(step_trainer.optimizer.param_groups[0]["lr"], 0.05, places=6)
+
     def test_invalid_scheduler_configs_are_rejected(self):
         optimizer = torch.optim.SGD(ScalarModel().parameters(), lr=0.01)
         cases = (
@@ -402,6 +445,11 @@ class TrainerTests(unittest.TestCase):
             {"LR_SCHEDULER": "cosine", "LR_ETA_MIN": -1e-4},
             {"LR_SCHEDULER": "cosine", "LR_ETA_MIN": float("nan")},
             {"LR_SCHEDULER": "cosine", "LR_ETA_MIN": 0.02},
+            {"LR_SCHEDULER": "cosine", "LR_WARMUP_ITERATIONS": -1},
+            {"LR_SCHEDULER": "cosine", "LR_WARMUP_ITERATIONS": True},
+            {"LR_SCHEDULER": "cosine", "LR_WARMUP_ITERATIONS": 10, "LR_WARMUP_FACTOR": 0.0},
+            {"LR_SCHEDULER": "cosine", "LR_WARMUP_ITERATIONS": 10, "LR_WARMUP_FACTOR": 1.5},
+            {"LR_SCHEDULER": "cosine", "LR_WARMUP_ITERATIONS": 10, "LR_COSINE_T_MAX": 10},
         )
         for overrides in cases:
             with self.subTest(overrides=overrides), patch.multiple(config, **overrides):

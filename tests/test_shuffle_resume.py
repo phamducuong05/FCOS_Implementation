@@ -63,6 +63,7 @@ class ShuffleResumeTests(unittest.TestCase):
             TRAIN_SHUFFLE=True, TRAIN_DROP_LAST=False,
             OPTIMIZER="sgd", LEARNING_RATE=.001, MOMENTUM=.9,
             WEIGHT_DECAY=0., LR_SCHEDULER="step", LR_STEP_SIZE=2, LR_GAMMA=.5,
+            LR_WARMUP_ITERATIONS=0,
         )
         settings.start()
         self.addCleanup(settings.stop)

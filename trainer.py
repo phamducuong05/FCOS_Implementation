@@ -34,22 +34,34 @@ def build_optimizer(model):
 
 
 def build_scheduler(optimizer):
-    """Return an iteration-based scheduler ('step', 'cosine'), or None."""
+    """Return an iteration-based scheduler ('step', 'cosine'), with optional warmup, or None."""
     if config.LR_SCHEDULER is None:
         return None
     if not isinstance(config.LR_SCHEDULER, str):
         raise ValueError("LR_SCHEDULER must be None, 'step', or 'cosine'")
     name = config.LR_SCHEDULER.lower()
+    if name not in ("step", "cosine"):
+        raise ValueError("LR_SCHEDULER must be None, 'step', or 'cosine'")
+
+    warmup_iters = config.LR_WARMUP_ITERATIONS
+    if isinstance(warmup_iters, bool) or not isinstance(warmup_iters, int) or warmup_iters < 0:
+        raise ValueError("LR_WARMUP_ITERATIONS must be a nonnegative integer")
+    warmup_factor = config.LR_WARMUP_FACTOR
+    if warmup_iters > 0:
+        if (isinstance(warmup_factor, bool) or not isinstance(warmup_factor, (int, float))
+                or not math.isfinite(warmup_factor) or not 0 < warmup_factor <= 1):
+            raise ValueError("LR_WARMUP_FACTOR must be in (0, 1]")
+
     if name == "step":
         if (isinstance(config.LR_STEP_SIZE, bool)
                 or not isinstance(config.LR_STEP_SIZE, int) or config.LR_STEP_SIZE <= 0):
             raise ValueError("LR_STEP_SIZE must be a positive number of iterations")
         if isinstance(config.LR_GAMMA, bool) or not 0 < config.LR_GAMMA <= 1:
             raise ValueError("LR_GAMMA must be in (0, 1]")
-        return torch.optim.lr_scheduler.StepLR(
+        make_main = lambda: torch.optim.lr_scheduler.StepLR(
             optimizer, step_size=config.LR_STEP_SIZE, gamma=config.LR_GAMMA,
         )
-    if name == "cosine":
+    else:
         t_max = config.MAX_ITERATIONS if config.LR_COSINE_T_MAX is None else config.LR_COSINE_T_MAX
         if isinstance(t_max, bool) or not isinstance(t_max, int) or t_max <= 0:
             raise ValueError("LR_COSINE_T_MAX (or MAX_ITERATIONS) must be a positive integer")
@@ -59,10 +71,21 @@ def build_scheduler(optimizer):
             raise ValueError("LR_ETA_MIN must be a finite nonnegative number")
         if any(eta_min > group["lr"] for group in optimizer.param_groups):
             raise ValueError("LR_ETA_MIN must not exceed the optimizer learning rate")
-        return torch.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=t_max, eta_min=eta_min,
+        if warmup_iters > 0 and config.LR_COSINE_T_MAX is not None and warmup_iters >= t_max:
+            raise ValueError("LR_WARMUP_ITERATIONS must be less than LR_COSINE_T_MAX")
+        cosine_t_max = max(1, t_max - warmup_iters) if warmup_iters > 0 else t_max
+        make_main = lambda: torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=cosine_t_max, eta_min=eta_min,
         )
-    raise ValueError("LR_SCHEDULER must be None, 'step', or 'cosine'")
+
+    if warmup_iters == 0:
+        return make_main()
+    warmup = torch.optim.lr_scheduler.LinearLR(
+        optimizer, start_factor=warmup_factor, end_factor=1.0, total_iters=warmup_iters,
+    )
+    return torch.optim.lr_scheduler.SequentialLR(
+        optimizer, schedulers=[warmup, make_main()], milestones=[warmup_iters],
+    )
 
 
 class Trainer:

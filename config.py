@@ -80,6 +80,9 @@ LR_GAMMA = 0.1
 # CosineAnnealingLR settings. LR_COSINE_T_MAX=None uses MAX_ITERATIONS.
 LR_COSINE_T_MAX = None
 LR_ETA_MIN = 0.0
+# Linear warmup before the main scheduler. Set 0 to disable warmup.
+LR_WARMUP_ITERATIONS = 500
+LR_WARMUP_FACTOR = 0.1
 
 # Full validation is independent of checkpoint frequency. It also runs at the
 # final iteration when a validation loader/metrics are supplied. 0: final only.

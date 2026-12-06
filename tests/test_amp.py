@@ -50,6 +50,7 @@ class AMPTests(unittest.TestCase):
             config, create=True, AMP_ENABLED=True, OPTIMIZER="sgd",
             LEARNING_RATE=.01, MOMENTUM=.9, WEIGHT_DECAY=0.,
             LR_SCHEDULER="step", LR_STEP_SIZE=1, LR_GAMMA=.5,
+            LR_WARMUP_ITERATIONS=0,
             CHECKPOINT_DIR=None, TRAIN_LOG_INTERVAL=0, TRAIN_TIMING_FILE=None,
         )
         settings.start()
